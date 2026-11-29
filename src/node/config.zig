@@ -110,3 +110,38 @@ test "sepolia genesis hash" {
     const expected: [32]u8 = .{ 0x25, 0xa5, 0xcc, 0x10, 0x6e, 0xea, 0x71, 0x38, 0xac, 0xab, 0x33, 0x23, 0x1d, 0x71, 0x60, 0xd6, 0x9c, 0xb7, 0x77, 0xee, 0x0c, 0x2c, 0x55, 0x3f, 0xcd, 0xdf, 0x51, 0x38, 0x99, 0x3e, 0x6d, 0xd9 };
     try std.testing.expectEqual(expected, sepolia_config.genesis_header.hash());
 }
+
+pub const hoodi_config: Config = .{
+    .chain_id = 560048,
+    .genesis_header = .{
+        .parent_hash = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        .ommers_hash = .{ 29, 204, 77, 232, 222, 199, 93, 122, 171, 133, 181, 103, 182, 204, 212, 26, 211, 18, 69, 27, 148, 138, 116, 19, 240, 161, 66, 253, 64, 212, 147, 71 },
+        .beneficiary = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        .state_root = .{ 218, 135, 215, 245, 249, 28, 81, 80, 135, 145, 187, 203, 212, 170, 91, 175, 4, 145, 120, 48, 184, 105, 133, 238, 185, 173, 61, 91, 251, 101, 117, 118 },
+        .transactions_root = .{ 86, 232, 31, 23, 27, 204, 85, 166, 255, 131, 69, 230, 146, 192, 248, 110, 91, 72, 224, 27, 153, 108, 173, 192, 1, 98, 47, 181, 227, 99, 180, 33 },
+        .receipts_root = .{ 86, 232, 31, 23, 27, 204, 85, 166, 255, 131, 69, 230, 146, 192, 248, 110, 91, 72, 224, 27, 153, 108, 173, 192, 1, 98, 47, 181, 227, 99, 180, 33 },
+        .logs_bloom = @splat(0),
+        .difficulty = 1,
+        .number = 0,
+        .gas_limit = 36000000,
+        .gas_used = 0,
+        .timestamp = 1742212800,
+        .extra_data = .{ .buf = @splat(0), .len = 0 },
+        .mix_hash = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        .nonce = .{ 0, 0, 0, 0, 0, 0, 0x12, 0x34 },
+        .base_fee_per_gas = 1000000000,
+        .withdrawals_root = .{ 86, 232, 31, 23, 27, 204, 85, 166, 255, 131, 69, 230, 146, 192, 248, 110, 91, 72, 224, 27, 153, 108, 173, 192, 1, 98, 47, 181, 227, 99, 180, 33 },
+        .blob_gas_used = 0,
+        .excess_blob_gas = 0,
+        .parent_beacon_block_root = .{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 },
+        .requests_hash = null,
+        .block_access_list_hash = null,
+        .slot_number = null,
+    },
+    .fork_schedule = forks.hoodi_schedule,
+};
+
+test "hoodi genesis hash" {
+    const expected: [32]u8 = .{ 0xbb, 0xe3, 0x12, 0x86, 0x8b, 0x37, 0x6a, 0x30, 0x01, 0x69, 0x2a, 0x64, 0x6d, 0xd2, 0xd7, 0xd1, 0xe4, 0x40, 0x63, 0x80, 0xdf, 0xd8, 0x6b, 0x98, 0xaa, 0x8a, 0x34, 0xd1, 0x55, 0x7c, 0x97, 0x1b };
+    try std.testing.expectEqual(expected, hoodi_config.genesis_header.hash());
+}

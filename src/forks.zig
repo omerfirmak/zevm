@@ -76,6 +76,14 @@ pub const sepolia_schedule = Schedule.init(.{
     .Amsterdam = 1791294816,
 });
 
+pub const hoodi_schedule = Schedule.init(.{
+    .Prague = 1742999832,
+    .Osaka = 1761677592,
+    .BPO1 = 1762365720,
+    .BPO2 = 1762955544,
+    .Amsterdam = 1797361944,
+});
+
 pub const glamsterdam_devnet8_schedule = Schedule.init(.{
     .Amsterdam = 1_787_212_224,
 });

@@ -32,11 +32,11 @@ pub const std_options: std.Options = .{
     .logFn = @import("log.zig").timestamped,
 };
 
-const Network = enum { glamsterdam_devnet8, mainnet, sepolia };
+const Network = enum { glamsterdam_devnet8, mainnet, sepolia, hoodi };
 
 const params = clap.parseParamsComptime(
     \\-h, --help                Display this help and exit.
-    \\-n, --network <network>   Network to join: glamsterdam_devnet8, mainnet, sepolia (default: glamsterdam_devnet8).
+    \\-n, --network <network>   Network to join: glamsterdam_devnet8, mainnet, sepolia, hoodi (default: glamsterdam_devnet8).
     \\-d, --datadir <str>       Data directory (default: datadir).
     \\    --port <u16>          RLPx TCP listening port (default: 30303).
     \\    --discovery-port <u16> discv5 UDP listening port (default: 33034).
@@ -95,11 +95,13 @@ const Options = struct {
                 .glamsterdam_devnet8 => config.glamsterdam_devnet8_config,
                 .mainnet => config.mainnet_config,
                 .sepolia => config.sepolia_config,
+                .hoodi => config.hoodi_config,
             },
             .bootnodes = if (res.args.bootnode.len > 0) res.args.bootnode else switch (network) {
                 .glamsterdam_devnet8 => &bootnodes.glamsterdam_devnet8,
                 .mainnet => &bootnodes.mainnet,
                 .sepolia => &bootnodes.sepolia,
+                .hoodi => &bootnodes.hoodi,
             },
             .datadir = res.args.datadir orelse "datadir",
             .port = res.args.port orelse 30303,
