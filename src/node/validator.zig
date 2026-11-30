@@ -186,7 +186,10 @@ pub const Validator = struct {
                 ).withCollector(&collector.*.?);
                 try storage_trie.update(slot_hashes, values);
                 account.storage_hash = try storage_trie.rootHash();
-                prepared_bal.map.getPtr(changes.addr).?.post_storage_root = account.storage_hash;
+
+                const bal_entry = prepared_bal.map.getPtr(changes.addr).?;
+                bal_entry.post_storage_root = account.storage_hash;
+                bal_entry.storage_trie_collector = &collector.*.?;
             }
 
             account_key.* = account_hash;

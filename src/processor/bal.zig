@@ -4,7 +4,9 @@
 const std = @import("std");
 const types = @import("../types.zig");
 const storage = @import("../evm/storage.zig");
+
 const State = @import("../evm/state.zig").State;
+const NodeCollector = @import("../trie/trie.zig").NodeCollector;
 
 fn atIndex(slice: anytype, index: u32) bool {
     return slice.len > 0 and slice[0].index == index;
@@ -14,7 +16,9 @@ pub const AccountEntry = struct {
     changes: types.AccountChanges,
     last_seen_index: u32 = 0,
     pre_block: types.Account = undefined,
+    // validator populated fields
     post_storage_root: ?[32]u8 = null,
+    storage_trie_collector: ?*NodeCollector = null,
 };
 
 pub const SlotEntry = struct {
