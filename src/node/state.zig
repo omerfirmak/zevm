@@ -40,7 +40,7 @@ pub const CommittedState = struct {
             if (diff.nonce) |nonce| acc.nonce = nonce;
             if (diff.balance) |balance| acc.balance = balance;
             if (diff.code) |c| acc.code_hash = crypto.keccak256(c); // todo: avoid
-            // todo: storage root
+            if (entry.post_storage_root) |storage_root| acc.storage_hash = storage_root;
             return acc;
         }
         return self.db.account(addr);

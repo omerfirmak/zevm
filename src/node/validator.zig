@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const types = @import("../types.zig");
+const bal = @import("../processor/bal.zig");
 const processor = @import("../processor/processor.zig");
 const kv = @import("../db/kv.zig");
 const trie = @import("../trie/trie.zig");
@@ -62,9 +63,8 @@ pub const Validator = struct {
         self: *const Self,
         io: std.Io,
         output_arena: std.mem.Allocator,
-        parent_root: [32]u8,
-        expected_root: [32]u8,
-        bal: types.BlockAccessLists,
+        block: *processor.PreprocessedBlock,
+        parent: *const types.BlockHeader,
     ) !ValidatedBlock {
         const txn = try self.eth_db.kv_store.transaction_ro();
         defer txn.abort() catch unreachable;
@@ -74,9 +74,9 @@ pub const Validator = struct {
         const scratch = scratch_arena.allocator();
 
         var total_work: usize = 0;
-        var filtered_bal = try output_arena.alloc(types.AccountChanges, bal.len);
+        var filtered_bal = try output_arena.alloc(types.AccountChanges, block.bal.?.original.len);
         filtered_bal.len = 0;
-        for (bal) |changes| {
+        for (block.bal.?.original) |changes| {
             if (changes.readOnly()) continue;
             filtered_bal.len += 1;
             filtered_bal[filtered_bal.len - 1] = changes;
@@ -106,7 +106,7 @@ pub const Validator = struct {
                     self,                                   txn,
                     bal_shard,                              output_arena,
                     account_keys[start .. index + 1],       accounts[start .. index + 1],
-                    storage_collectors[start .. index + 1],
+                    storage_collectors[start .. index + 1], &block.bal.?,
                 });
                 start = index + 1;
                 current_work = 0;
@@ -119,10 +119,10 @@ pub const Validator = struct {
         if (filtered_bal.len > 0) {
             var account_resolver = try trie_db.AccountTrieResolver.init(self.eth_db, txn);
             defer account_resolver.deinit();
-            var account_trie = account_resolver.openTrie(scratch, parent_root).withCollector(&account_collector);
+            var account_trie = account_resolver.openTrie(scratch, parent.state_root).withCollector(&account_collector);
             try account_trie.update(account_keys, accounts);
-            if (!std.meta.eql(try account_trie.rootHash(), expected_root)) return error.StateRootMismatch;
-        } else if (!std.meta.eql(parent_root, expected_root)) return error.StateRootMismatch;
+            if (!std.meta.eql(try account_trie.rootHash(), block.block.header.state_root)) return error.StateRootMismatch;
+        } else if (!std.meta.eql(parent.state_root, block.block.header.state_root)) return error.StateRootMismatch;
 
         return .{
             .hashed_bal = hashed_bal,
@@ -141,6 +141,7 @@ pub const Validator = struct {
         account_keys: [][32]u8,
         accounts: []?types.Account,
         storage_collectors: []?trie.NodeCollector,
+        prepared_bal: *bal.Prepared,
     ) !void {
         var scratch_arena = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch_arena.deinit();
@@ -185,6 +186,7 @@ pub const Validator = struct {
                 ).withCollector(&collector.*.?);
                 try storage_trie.update(slot_hashes, values);
                 account.storage_hash = try storage_trie.rootHash();
+                prepared_bal.map.getPtr(changes.addr).?.post_storage_root = account.storage_hash;
             }
 
             account_key.* = account_hash;

@@ -14,6 +14,7 @@ pub const AccountEntry = struct {
     changes: types.AccountChanges,
     last_seen_index: u32 = 0,
     pre_block: types.Account = undefined,
+    post_storage_root: ?[32]u8 = null,
 };
 
 pub const SlotEntry = struct {
