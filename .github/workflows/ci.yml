@@ -155,7 +155,7 @@ jobs:
             nlohmann-json3-dev protobuf-compiler uuid-dev libgrpc++-dev \
             libsecp256k1-dev libsodium-dev libpqxx-dev nasm libopenmpi-dev \
             openmpi-bin openmpi-common libclang-dev clang gcc-riscv64-unknown-elf
-          curl -L https://raw.githubusercontent.com/0xPolygonHermez/zisk/main/ziskup/install.sh | bash -s -- --cpu --nokey --version 0.18.0
+          curl -L https://raw.githubusercontent.com/0xPolygonHermez/zisk/main/ziskup/install.sh | bash -s -- --cpu --nokey
           echo "${XDG_CONFIG_HOME:-$HOME}/.zisk/bin" >> $GITHUB_PATH
 
       - uses: mlugg/setup-zig@v2

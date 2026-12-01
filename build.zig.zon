@@ -65,8 +65,8 @@
             .hash = "ssz-0.0.9-Lfwd6_s1BAC_I_Ynhg1B3diXN-H_vVn5EFLStuss6uR-",
         },
         .zisk = .{
-            .url = "git+https://github.com/0xPolygonHermez/zisk?ref=v1.1.0-alpha#9a5a1ac594b9b6e527fc6f54ff4313f75c4acf93",
-            .hash = "N-V-__8AAIkYtQIMQC4kxIrlhpHv17X0EDM5DkUUuiagXTax",
+            .url = "git+https://github.com/0xPolygonHermez/zisk?ref=v1.4.0-alpha#64a1f1664184e76053686745d50c6b9aaa51b034",
+            .hash = "N-V-__8AAEvwMwPXtJw3bXxW61D75FIB9uUtB-6QzaYKaR_2",
         },
         .snappy = .{
             .url = "git+https://github.com/omerfirmak/snappy.zig#39b80a5740babbd6aea1fa322393e9d83ed5d8ad",
