@@ -119,20 +119,6 @@ pub const View = struct {
         }
         return null;
     }
-
-    // Only for the trie resolvers, which keep the view entered.
-    fn trieNode(self: *const View, addr: ?u160, hash: [32]u8) ?[]const u8 {
-        var it = self.head;
-        while (it) |head| : (it = head.parent) {
-            if (head.block.header.number <= self.txn_head) break;
-            const collector: *const trie.NodeCollector = if (addr) |a|
-                (head.block.state_diff.accounts.getPtr(a) orelse continue).storage_trie_collector orelse continue
-            else
-                &head.block.account_collector;
-            if (collector.hash_map.?.get(hash)) |encoded| return encoded;
-        }
-        return null;
-    }
 };
 
 pub const AccountTrieResolver = struct {
@@ -152,7 +138,11 @@ pub const AccountTrieResolver = struct {
 
     fn resolve(ptr: *anyopaque, allocator: std.mem.Allocator, path: []const u8, node_hash: [32]u8) anyerror!?trie.Trie.NodeResolver.Resolved {
         const self: *AccountTrieResolver = @ptrCast(@alignCast(ptr));
-        if (self.view.trieNode(null, node_hash)) |encoded| return .{ .rlp = encoded };
+        var it = self.view.head;
+        while (it) |head| : (it = head.parent) {
+            if (head.block.header.number <= self.view.txn_head) break;
+            if (head.block.account_collector.hash_map.?.get(node_hash)) |encoded| return .{ .rlp = encoded };
+        }
         const db = self.db.resolver();
         return db.resolveFn(db.ptr, allocator, path, node_hash);
     }
@@ -177,7 +167,13 @@ pub const StorageTrieResolver = struct {
 
     fn resolve(ptr: *anyopaque, allocator: std.mem.Allocator, path: []const u8, node_hash: [32]u8) anyerror!?trie.Trie.NodeResolver.Resolved {
         const self: *StorageTrieResolver = @ptrCast(@alignCast(ptr));
-        if (self.view.trieNode(self.addr, node_hash)) |encoded| return .{ .rlp = encoded };
+        var it = self.view.head;
+        while (it) |head| : (it = head.parent) {
+            if (head.block.header.number <= self.view.txn_head) break;
+            const entry = head.block.state_diff.accounts.getPtr(self.addr) orelse continue;
+            const collector = entry.storage_trie_collector orelse continue;
+            if (collector.hash_map.?.get(node_hash)) |encoded| return .{ .rlp = encoded };
+        }
         const db = self.db.resolver();
         return db.resolveFn(db.ptr, allocator, path, node_hash);
     }
