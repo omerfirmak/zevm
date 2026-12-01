@@ -186,7 +186,7 @@ fn runEngineTest(io: std.Io, gpa: std.mem.Allocator, test_case: *const EngineTes
     const fork = std.meta.stringToEnum(zevm.Fork, test_case.network) orelse return error.UnknownNetwork;
     cfg.fork_schedule.inner[@backingInt(fork)] = 0;
 
-    var eng: engine.Engine = try .init(arena.allocator(), &cfg, &eth_db);
+    var eng: engine.Engine = try .init(io, arena.allocator(), &cfg, &eth_db);
 
     // Initial forkchoice update to genesis to establish the chain head.
     try expectForkchoiceValid(&eng, test_case.genesisBlockHeader.hash.bytes);
@@ -216,8 +216,8 @@ fn runEngineTest(io: std.Io, gpa: std.mem.Allocator, test_case: *const EngineTes
     }
 }
 
-// Writes the pre-state into the flat account, storage and code tables, and
-// the genesis header so the node state can read them. Trie tables are left empty.
+// Writes the pre-state into the flat account, storage and code tables along with its trie nodes,
+// and the genesis header, so the node state and the trie resolvers can read them.
 fn seedPreState(
     eth_db: *zevm.db.Eth,
     arena: std.mem.Allocator,
@@ -227,25 +227,48 @@ fn seedPreState(
     const txn = try eth_db.kv_store.transaction_rw();
     errdefer txn.abort() catch {};
 
-    for (pre.map.keys(), pre.map.values()) |addr_str, account| {
-        const addr_hash = types.keccakOfU160(try utils.parseHex(u160, addr_str));
+    const account_hashes = try arena.alloc([32]u8, pre.map.count());
+    const accounts = try arena.alloc(?types.Account, pre.map.count());
+    for (pre.map.keys(), pre.map.values(), account_hashes, accounts) |addr_str, account, *addr_hash, *acc| {
+        addr_hash.* = types.keccakOfU160(try utils.parseHex(u160, addr_str));
 
-        var has_storage = false;
+        var slot_hashes: std.ArrayList([32]u8) = .empty;
+        var values: std.ArrayList(u256) = .empty;
         for (account.storage.map.keys(), account.storage.map.values()) |slot_str, value| {
             if (value.value == 0) continue;
             const slot_hash = types.keccakOfU256(try utils.parseHex(u256, slot_str));
-            try eth_db.writeStorage(txn, addr_hash, slot_hash, value.value);
-            has_storage = true;
+            try eth_db.writeStorage(txn, addr_hash.*, slot_hash, value.value);
+            try slot_hashes.append(arena, slot_hash);
+            try values.append(arena, value.value);
+        }
+
+        var storage_hash = types.empty_root_hash;
+        if (slot_hashes.items.len > 0) {
+            types.sortPairsByHash(u256, slot_hashes.items, values.items);
+            var collector = try zevm.trie.NodeCollector.init(arena, slot_hashes.items.len * 66);
+            var storage_trie = zevm.StorageTrie.init(arena).withCollector(&collector);
+            try storage_trie.update(slot_hashes.items, values.items);
+            storage_hash = try storage_trie.rootHash();
+            try eth_db.commitStorageTrieNodes(txn, addr_hash.*, &collector);
         }
 
         const code_hash = if (account.code.value.len > 0) try eth_db.writeCode(txn, account.code.value) else types.empty_code_hash;
-        try eth_db.writeAccount(arena, txn, addr_hash, .{
+        acc.* = .{
             .nonce = account.nonce.value,
             .balance = account.balance.value,
             .code_hash = code_hash,
-            // No storage trie is built; any non-empty root marks storage as present.
-            .storage_hash = if (has_storage) @splat(1) else types.empty_root_hash,
-        });
+            .storage_hash = storage_hash,
+        };
+        try eth_db.writeAccount(arena, txn, addr_hash.*, acc.*.?);
+    }
+
+    if (accounts.len > 0) {
+        types.sortPairsByHash(?types.Account, account_hashes, accounts);
+        var collector = try zevm.trie.NodeCollector.init(arena, accounts.len * 66);
+        var account_trie = zevm.AccountTrie.init(arena).withCollector(&collector);
+        try account_trie.update(account_hashes, accounts);
+        if (!std.meta.eql(try account_trie.rootHash(), genesis.state_root)) return error.PreStateRootMismatch;
+        try eth_db.commitAccountTrieNodes(txn, &collector);
     }
     try eth_db.writeStateHead(txn, .{ .number = genesis.number, .hash = genesis.hash() });
     try txn.commit();
