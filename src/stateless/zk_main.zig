@@ -12,7 +12,7 @@ comptime {
     @export(&zkvmMain, .{ .name = "main" });
 }
 
-fn zkvmMain() callconv(.c) void {
+fn zkvmMain() callconv(.c) c_int {
     const heap_ptr: [*]u8 = @ptrCast(@constCast(&_evm_heap_bottom));
     const heap_len: usize = @intFromPtr(&_evm_heap_size);
     var fba = std.heap.FixedBufferAllocator.init(heap_ptr[0..heap_len]);
@@ -24,4 +24,5 @@ fn zkvmMain() callconv(.c) void {
     const output = verify_ssz(fba.allocator(), input_ptr[0..input_len]) catch
         @panic("verify_ssz failed");
     zkvm.write_output(output.ptr, output.len);
+    return 0;
 }
