@@ -12,8 +12,7 @@ const validator = @import("validator.zig");
 const Config = @import("config.zig").Config;
 const EthDb = @import("../db/eth.zig").Eth;
 const List = @import("../free_list.zig").List;
-const State = @import("state.zig").CommittedState;
-const DbState = @import("../db/state.zig").CommittedState;
+const View = @import("view.zig").View;
 
 pub const Engine = struct {
     const Self = @This();
@@ -46,17 +45,17 @@ pub const Engine = struct {
         self.forkchoice.lock.unlock(self.eth_db.io);
         if (known) return .valid(payload.block_hash);
 
-        var state = self.forkchoice.openState(
+        var view = self.forkchoice.view(
             self.eth_db.io,
             self.eth_db,
             payload.parent_hash,
         ) catch |err| return if (err == error.UnknownBlock) PayloadStatus.syncing else err;
-        defer state.deinit();
+        defer view.deinit();
 
-        const parent_header = if (state.head) |h|
+        const parent_header = if (view.head) |h|
             h.block.header
         else
-            try self.eth_db.readHeader(state.view.persisted) orelse return error.MissingHeader;
+            try self.eth_db.readHeader(view.txn_head) orelse return error.MissingHeader;
 
         const epoch_arena = self.forkchoice.progress.head().arena.allocator(); // todo: pick the proper epoch
         const block = payload.toBlock(
@@ -72,6 +71,8 @@ pub const Engine = struct {
             else => .invalid(err),
         };
 
+        var state = try view.state();
+        defer state.deinit();
         const head = try epoch_arena.create(Forkchoice.Head);
         head.* = .{
             .block = validator.Validator.init(self.allocator, self.eth_db).validate(
@@ -80,7 +81,7 @@ pub const Engine = struct {
                 &parent_header,
                 &state,
             ) catch |err| return if (err == error.OutOfMemory) err else .invalid(err),
-            .parent = state.head,
+            .parent = view.head,
         };
 
         self.forkchoice.lock.lockUncancelable(self.eth_db.io);
@@ -124,22 +125,6 @@ pub const Forkchoice = struct {
         parent: ?*const Head,
     };
 
-    pub const View = struct {
-        forkchoice: *Forkchoice,
-        generation: u64,
-        persisted: u64,
-
-        pub fn enter(self: *const View) !void {
-            _ = self.forkchoice.readers[self.generation % 3].fetchAdd(1, .seq_cst);
-            errdefer self.exit();
-            if (self.forkchoice.generation.load(.seq_cst) > self.generation + 1) return error.StaleState;
-        }
-
-        pub fn exit(self: *const View) void {
-            _ = self.forkchoice.readers[self.generation % 3].fetchSub(1, .release);
-        }
-    };
-
     lock: std.Io.Mutex,
     generation: std.atomic.Value(u64),
     readers: []std.atomic.Value(u64),
@@ -157,7 +142,7 @@ pub const Forkchoice = struct {
         };
     }
 
-    pub fn openState(self: *Self, io: std.Io, eth_db: *EthDb, hash: [32]u8) !State {
+    pub fn view(self: *Self, io: std.Io, eth_db: *EthDb, hash: [32]u8) !View {
         self.lock.lockUncancelable(io);
         const head: ?*const Head = for (self.progress.storage) |*node| {
             if (node.elem.heads.get(hash)) |head| break head;
@@ -168,18 +153,24 @@ pub const Forkchoice = struct {
         const txn = try eth_db.kv_store.transaction_ro();
         errdefer txn.abort() catch {};
         const state_head = try eth_db.readStateHead(txn) orelse return error.MissingStateHead;
-        const view: View = .{ .forkchoice = self, .generation = generation, .persisted = state_head.number };
+        const v: View = .{
+            .forkchoice = self,
+            .generation = generation,
+            .txn_head = state_head.number,
+            .head = head,
+            .eth_db = eth_db,
+            .txn = txn,
+        };
 
-        try view.enter();
+        try v.enter();
         var it = head;
         const connected = while (it) |h| : (it = h.parent) {
             if (h.block.header.number == state_head.number + 1) break std.mem.eql(u8, &h.block.header.parent_hash, &state_head.hash);
             if (h.block.header.number <= state_head.number) break std.mem.eql(u8, &hash, &state_head.hash);
         } else std.mem.eql(u8, &hash, &state_head.hash);
-        view.exit();
-        if (!connected) return error.UnknownBlock;
+        v.exit();
 
-        return State.init(try DbState.init(eth_db, txn), head, view);
+        return if (!connected) error.UnknownBlock else v;
     }
 };
 
