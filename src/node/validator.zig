@@ -11,7 +11,6 @@ const task = @import("task.zig");
 const EthDb = @import("../db/eth.zig").Eth;
 const DiffMaps = @import("../processor/bal.zig").DiffMaps;
 const State = @import("../evm/state.zig").State;
-const CommittedState = @import("../evm/state.zig").CommittedState;
 const View = @import("view.zig").View;
 
 pub const ValidatedBlock = struct {
@@ -34,28 +33,39 @@ pub const Validator = struct {
 
     pub fn validate(
         self: *const Self,
+        io: std.Io,
         output_arena: std.mem.Allocator,
         block: processor.PreprocessedBlock,
         parent: *const types.BlockHeader,
-        committed: *const CommittedState,
+        view: *const View,
     ) !ValidatedBlock {
-        _ = output_arena; // todo: collectors
-
         var scratch_arena = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
 
-        var state = try State.init(scratch, committed, .{});
+        var committed = try view.state();
+        defer committed.deinit();
+        var state = try State.init(scratch, &committed, .{});
         var p_block = block;
-        try processor.processBlock(scratch, comptime processor.Spec.fromFork(.Amsterdam), &p_block, parent, &state);
 
-        return .{
+        var validated: ValidatedBlock = .{
             .header = block.block.header,
-            .state_diff = p_block.bal.?.toDiffMaps(),
+            .state_diff = undefined,
             .hashed_bal = undefined,
             .storage_collectors = undefined,
             .account_collector = undefined,
         };
+
+        var root_view = try view.clone();
+        defer root_view.deinit();
+        var state_root = io.async(Validator.validateStateRoot, .{ self, io, output_arena, &p_block, parent, &root_view, &validated });
+        defer state_root.cancel(io) catch {};
+
+        try processor.processBlock(scratch, comptime processor.Spec.fromFork(.Amsterdam), &p_block, parent, &state);
+
+        try state_root.await(io);
+        validated.state_diff = p_block.bal.?.toDiffMaps();
+        return validated;
     }
 
     pub fn validateStateRoot(
@@ -65,7 +75,8 @@ pub const Validator = struct {
         block: *processor.PreprocessedBlock,
         parent: *const types.BlockHeader,
         view: *const View,
-    ) !ValidatedBlock {
+        validated: *ValidatedBlock,
+    ) !void {
         var scratch_arena = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
@@ -121,11 +132,9 @@ pub const Validator = struct {
             if (!std.meta.eql(try account_trie.rootHash(), block.block.header.state_root)) return error.StateRootMismatch;
         } else if (!std.meta.eql(parent.state_root, block.block.header.state_root)) return error.StateRootMismatch;
 
-        return .{
-            .hashed_bal = hashed_bal,
-            .storage_collectors = storage_collectors,
-            .account_collector = account_collector,
-        };
+        validated.hashed_bal = hashed_bal;
+        validated.storage_collectors = storage_collectors;
+        validated.account_collector = account_collector;
     }
 
     fn updateAccountsShard(

@@ -18,12 +18,14 @@ pub const Engine = struct {
     const Self = @This();
 
     cfg: *const Config,
+    io: std.Io,
     allocator: std.mem.Allocator,
     eth_db: *EthDb,
     forkchoice: Forkchoice,
 
-    pub fn init(allocator: std.mem.Allocator, cfg: *const Config, eth_db: *EthDb) !Self {
+    pub fn init(io: std.Io, allocator: std.mem.Allocator, cfg: *const Config, eth_db: *EthDb) !Self {
         return .{
+            .io = io,
             .allocator = allocator,
             .eth_db = eth_db,
             .forkchoice = try .init(allocator),
@@ -38,15 +40,15 @@ pub const Engine = struct {
         parent_beacon_block_root: [32]u8,
         execution_requests: []const []const u8,
     ) !PayloadStatus {
-        self.forkchoice.lock.lockUncancelable(self.eth_db.io);
+        self.forkchoice.lock.lockUncancelable(self.io);
         const known = for (self.forkchoice.progress.storage) |*node| {
             if (node.elem.heads.contains(payload.block_hash)) break true;
         } else false;
-        self.forkchoice.lock.unlock(self.eth_db.io);
+        self.forkchoice.lock.unlock(self.io);
         if (known) return .valid(payload.block_hash);
 
         var view = self.forkchoice.view(
-            self.eth_db.io,
+            self.io,
             self.eth_db,
             payload.parent_hash,
         ) catch |err| return if (err == error.UnknownBlock) PayloadStatus.syncing else err;
@@ -71,21 +73,20 @@ pub const Engine = struct {
             else => .invalid(err),
         };
 
-        var state = try view.state();
-        defer state.deinit();
         const head = try epoch_arena.create(Forkchoice.Head);
         head.* = .{
             .block = validator.Validator.init(self.allocator, self.eth_db).validate(
+                self.io,
                 epoch_arena,
                 block,
                 &parent_header,
-                &state,
+                &view,
             ) catch |err| return if (err == error.OutOfMemory) err else .invalid(err),
             .parent = view.head,
         };
 
-        self.forkchoice.lock.lockUncancelable(self.eth_db.io);
-        defer self.forkchoice.lock.unlock(self.eth_db.io);
+        self.forkchoice.lock.lockUncancelable(self.io);
+        defer self.forkchoice.lock.unlock(self.io);
         try self.forkchoice.progress.head().heads.put(epoch_arena, payload.block_hash, head);
 
         return .valid(payload.block_hash);
@@ -95,11 +96,11 @@ pub const Engine = struct {
         self: *Self,
         state: ForkchoiceState,
     ) !PayloadStatus {
-        self.forkchoice.lock.lockUncancelable(self.eth_db.io);
+        self.forkchoice.lock.lockUncancelable(self.io);
         const known = for (self.forkchoice.progress.storage) |*node| {
             if (node.elem.heads.contains(state.head_block_hash)) break true;
         } else false;
-        self.forkchoice.lock.unlock(self.eth_db.io);
+        self.forkchoice.lock.unlock(self.io);
         if (known) return .valid(state.head_block_hash);
 
         const txn = try self.eth_db.kv_store.transaction_ro();
