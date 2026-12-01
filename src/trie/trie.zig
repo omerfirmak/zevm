@@ -531,7 +531,7 @@ pub const Trie = struct {
         };
         const is_leaf = node.* == .leaf;
         var list_allocator = self.allocator;
-        if (self.node_collector) |collector| if (!is_leaf) {
+        if (self.node_collector) |collector| if (!is_leaf or collector.hash_map != null) {
             list_allocator = collector.allocator;
         };
         var list = std.array_list.Managed(u8).init(list_allocator);
@@ -585,14 +585,19 @@ pub const Trie = struct {
         } else {
             const h = keccak256(list.items);
             ref = Node.Hashed.init(&h).hashed;
-            if (self.node_collector) |collector| if (!is_leaf) {
-                try collector.collect(
-                    h,
-                    try collector.allocator.dupe(u8, path.slice()),
-                    list.items,
-                );
-                collected = true;
-            };
+            if (self.node_collector) |collector| {
+                if (!is_leaf) {
+                    try collector.collect(
+                        h,
+                        try collector.allocator.dupe(u8, path.slice()),
+                        list.items,
+                    );
+                    collected = true;
+                } else if (collector.hash_map != null) {
+                    try collector.collectHashed(h, list.items);
+                    collected = true;
+                }
+            }
         }
         _ = self.collapse(node, ref);
         if (self.stack) |*stack| if (own_frame != Node.no_frame) {
@@ -778,8 +783,14 @@ pub const NodeCollector = struct {
         if (self.index >= self.nodes.len) return error.OutOfMemory;
         self.nodes[self.index] = .{ .blob = blob, .path = path };
         self.index += 1;
-        if (self.hash_map) |*hm| if (blob.len > 0)
+        if (blob.len > 0) try self.collectHashed(hash, blob);
+    }
+
+    pub fn collectHashed(self: *Self, hash: [32]u8, blob: []const u8) !void {
+        if (self.hash_map) |*hm| {
+            if (hm.available == 0) return error.OutOfMemory;
             hm.putAssumeCapacity(hash, blob);
+        } else return;
     }
 
     pub fn collected(self: *Self) []Self.Node {

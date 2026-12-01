@@ -5,15 +5,14 @@ const std = @import("std");
 const types = @import("../types.zig");
 const bal = @import("../processor/bal.zig");
 const processor = @import("../processor/processor.zig");
-const kv = @import("../db/kv.zig");
 const trie = @import("../trie/trie.zig");
-const trie_db = @import("../db/trie.zig");
 const task = @import("task.zig");
 
 const EthDb = @import("../db/eth.zig").Eth;
 const DiffMaps = @import("../processor/bal.zig").DiffMaps;
 const State = @import("../evm/state.zig").State;
 const CommittedState = @import("../evm/state.zig").CommittedState;
+const View = @import("view.zig").View;
 
 pub const ValidatedBlock = struct {
     header: types.BlockHeader,
@@ -65,10 +64,8 @@ pub const Validator = struct {
         output_arena: std.mem.Allocator,
         block: *processor.PreprocessedBlock,
         parent: *const types.BlockHeader,
+        view: *const View,
     ) !ValidatedBlock {
-        const txn = try self.eth_db.kv_store.transaction_ro();
-        defer txn.abort() catch unreachable;
-
         var scratch_arena = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
@@ -103,7 +100,7 @@ pub const Validator = struct {
             if (current_work >= work_per_worker or index == hashed_bal.changes.len - 1) {
                 const bal_shard = hashed_bal.slice(start, index + 1);
                 task.spawnCancelOnErr(&work_group, io, Validator.updateAccountsShard, .{
-                    self,                                   txn,
+                    self,                                   view,
                     bal_shard,                              output_arena,
                     account_keys[start .. index + 1],       accounts[start .. index + 1],
                     storage_collectors[start .. index + 1], &block.bal.?,
@@ -115,9 +112,9 @@ pub const Validator = struct {
 
         try work_group.await(io);
 
-        var account_collector = try trie.NodeCollector.initWithHashMap(output_arena, filtered_bal.len * 66);
+        var account_collector = try trie.NodeCollector.initWithHashMap(output_arena, filtered_bal.len * 66 + filtered_bal.len * 2);
         if (filtered_bal.len > 0) {
-            var account_resolver = try trie_db.AccountTrieResolver.init(self.eth_db, txn);
+            var account_resolver = try view.accountTrieResolver();
             defer account_resolver.deinit();
             var account_trie = account_resolver.openTrie(scratch, parent.state_root).withCollector(&account_collector);
             try account_trie.update(account_keys, accounts);
@@ -133,7 +130,7 @@ pub const Validator = struct {
 
     fn updateAccountsShard(
         self: *const Self,
-        parent_txn: kv.Transaction,
+        parent_view: *const View,
         bal_shard: types.HashedBlockAccessLists,
         arena: std.mem.Allocator,
 
@@ -147,12 +144,12 @@ pub const Validator = struct {
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
 
-        const txn = try parent_txn.clone(null);
-        defer txn.abort() catch unreachable;
+        var view = try parent_view.clone();
+        defer view.deinit();
 
-        const accounts_cursor = try self.eth_db.kv_store.table(txn, .accounts).cursor();
+        const accounts_cursor = try self.eth_db.kv_store.table(view.txn, .accounts).cursor();
         defer accounts_cursor.deinit();
-        var storage_resolver = try trie_db.StorageTrieResolver.init(self.eth_db, txn);
+        var storage_resolver = try view.storageTrieResolver();
         defer storage_resolver.deinit();
 
         for (bal_shard.changes, bal_shard.account_hashes, bal_shard.slot_hashes, account_keys, accounts, storage_collectors) |
@@ -166,7 +163,9 @@ pub const Validator = struct {
             const account_diff = try changes.accountDiff();
 
             var account = types.EmptyAccount;
-            if (try self.eth_db.seekAccount(accounts_cursor, account_hash)) |entry| {
+            if (try view.account(changes.addr)) |unpersisted| {
+                account = unpersisted;
+            } else if (try self.eth_db.seekAccount(accounts_cursor, account_hash)) |entry| {
                 if (std.mem.eql(u8, &entry.hash, &account_hash)) account = entry.account;
             }
 
@@ -178,9 +177,10 @@ pub const Validator = struct {
                 const values = try scratch.alloc(u256, slot_hashes.len);
                 for (changes.storage_changes, values) |slot, *value| value.* = slot.lastValue();
 
-                collector.* = try trie.NodeCollector.initWithHashMap(arena, slot_hashes.len * 66);
+                collector.* = try trie.NodeCollector.initWithHashMap(arena, slot_hashes.len * 66 + slot_hashes.len * 2);
                 var storage_trie = storage_resolver.openTrie(
                     scratch,
+                    changes.addr,
                     account_hash,
                     account.storage_hash,
                 ).withCollector(&collector.*.?);
