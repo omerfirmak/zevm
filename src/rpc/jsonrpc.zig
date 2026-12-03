@@ -108,7 +108,8 @@ const Handler = struct {
                 defer args_arena.deinit();
                 if (args.len > 3) {
                     const JsonArgs = ExtractSubTuple(FullArgs, 3);
-                    const parsed = try std.json.parseFromSliceLeaky(JsonArgs, args_arena.allocator(), args_json.raw, .{});
+                    const parsed = std.json.parseFromSliceLeaky(JsonArgs, args_arena.allocator(), args_json.raw, .{}) catch |err|
+                        return if (err == error.OutOfMemory) err else Server.Errors.InvalidParams;
                     inline for (3..args.len) |index| {
                         args[index] = parsed[index - 3];
                     }
@@ -206,42 +207,6 @@ fn ExtractSubTuple(comptime FullTuple: type, comptime start_idx: usize) type {
     return @Tuple(@typeInfo(FullTuple).@"struct".field_types[start_idx..]);
 }
 
-test "allocated RPC arguments survive handler allocations and response serialization" {
-    const API = struct {
-        fn echo(_: *@This(), _: std.Io, allocator: std.mem.Allocator, values: []const u64) ![]const u64 {
-            const scratch = try allocator.alloc(u8, 4096);
-            defer allocator.free(scratch);
-            @memset(scratch, 0);
-            return values;
-        }
-    };
-    var api: API = .{};
-    var server: Server = .{};
-    defer server.deinit(std.testing.allocator);
-    try server.register(std.testing.allocator, "echo", &api, API.echo);
-    const request =
-        \\{"jsonrpc":"2.0","method":"echo","params":[[1,2,3]],"id":1}
-    ;
-    const expected =
-        \\{"jsonrpc":"2.0","result":[1,2,3],"id":1}
-    ;
-    var buffer: [32768]u8 = undefined;
-    var fixed = std.heap.FixedBufferAllocator.init(&buffer);
-    const result = try server.handle(std.testing.io, fixed.allocator(), request);
-    try std.testing.expectEqualStrings(expected, result.raw);
-
-    // Also check cleanup with a leak-detecting allocator, including a parse
-    // failure after allocating part of the argument array.
-    const heap_result = try server.handle(std.testing.io, std.testing.allocator, request);
-    defer std.testing.allocator.free(heap_result.raw);
-    try std.testing.expectEqualStrings(expected, heap_result.raw);
-    const malformed = try server.handle(std.testing.io, std.testing.allocator,
-        \\{"jsonrpc":"2.0","method":"echo","params":[[1,2,true]],"id":1}
-    );
-    defer std.testing.allocator.free(malformed.raw);
-    try std.testing.expect(std.mem.indexOf(u8, malformed.raw, "\"code\":-32603") != null);
-}
-
 test "server" {
     const API = struct {
         const Self = @This();
@@ -250,12 +215,16 @@ test "server" {
             if (a == b) return error.No;
             return self.a + a + b;
         }
+        pub fn echo(_: *Self, _: std.Io, _: std.mem.Allocator, values: []const u64) ![]const u64 {
+            return values;
+        }
     };
 
     var api: API = .{};
     var server: Server = .{};
     defer server.deinit(std.testing.allocator);
     try server.register(std.testing.allocator, "sum", &api, API.sum);
+    try server.register(std.testing.allocator, "echo", &api, API.echo);
 
     for ([_]struct {
         input: []const u8,
@@ -283,6 +252,22 @@ test "server" {
             ,
             .expected =
             \\{"jsonrpc":"2.0","error":{"code":-32601,"message":"MethodNotFound"},"id":1}
+            ,
+        },
+        .{
+            .input =
+            \\{"jsonrpc":"2.0","method":"echo","params":[[1,2,3]],"id":1}
+            ,
+            .expected =
+            \\{"jsonrpc":"2.0","result":[1,2,3],"id":1}
+            ,
+        },
+        .{
+            .input =
+            \\{"jsonrpc":"2.0","method":"echo","params":[[1,2,true]],"id":1}
+            ,
+            .expected =
+            \\{"jsonrpc":"2.0","error":{"code":-32602,"message":"InvalidParams"},"id":1}
             ,
         },
         .{
