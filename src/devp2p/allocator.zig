@@ -3,7 +3,9 @@
 
 const std = @import("std");
 
-const NUM_BUCKET = 26;
+// TODO: revert to 26 (32 MiB) once std.heap.ArenaAllocator falls back to an exact-fit
+// allocation when its amortized chunk growth exceeds the max slab size.
+const NUM_BUCKET = 30;
 
 fn Slab(comptime Size: usize) type {
     return extern union {
