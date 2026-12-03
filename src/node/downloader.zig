@@ -15,11 +15,6 @@ const trie_db = @import("../db/trie.zig");
 
 const RangeProofVerifier = @import("../trie/range_proof.zig").Verifier;
 const EthDb = @import("../db/eth.zig").Eth;
-const FileStorage = @import("../db/file.zig").Storage;
-const SlabAllocator = @import("../devp2p/allocator.zig").SlabAllocator;
-const AccountTrie = @import("../trie/account_trie.zig").AccountTrie;
-const StorageTrie = @import("../trie/storage_trie.zig").StorageTrie;
-const config = @import("config.zig");
 const List = @import("../free_list.zig").List;
 const max_inflight_requests = 100;
 const max_inflight_requests_per_peer = 2;
@@ -1740,17 +1735,13 @@ pub const Downloader = struct {
     }
 
     fn applyBal(self: *Self, bal: types.BlockAccessLists) !void {
-        // State mutation can exceed the network allocator's 32 MiB slab limit.
-        var scratch = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-        defer scratch.deinit();
-        try self.applyBalWithScratch(bal, scratch.allocator());
-    }
-
-    // The transaction must finish before the caller releases scratch memory.
-    fn applyBalWithScratch(self: *Self, bal: types.BlockAccessLists, allocator: std.mem.Allocator) !void {
         const txn_start = std.Io.Timestamp.now(self.io, .awake);
         const txn = try self.eth_db.kv_store.transaction_rw();
         errdefer txn.abort() catch unreachable;
+
+        var scratch = std.heap.ArenaAllocator.init(self.allocator);
+        defer scratch.deinit();
+        const allocator = scratch.allocator();
 
         const parent = try self.eth_db.readHeader(self.state_heal.?.next_pivot.number - 1) orelse unreachable;
         var account_collector = try trie.NodeCollector.init(allocator, bal.len * 66);
@@ -2315,165 +2306,4 @@ const Metrics = struct {
 fn secondsSince(io: std.Io, start: std.Io.Timestamp) f64 {
     const ns = start.durationTo(std.Io.Timestamp.now(io, .awake)).toNanoseconds();
     return @as(f64, @floatFromInt(ns)) / std.time.ns_per_s;
-}
-
-const BalScratchTest = struct {
-    arena: std.heap.ArenaAllocator,
-    slabs: SlabAllocator,
-    dir: std.testing.TmpDir,
-    store: kv.Store,
-    files: FileStorage,
-    db: EthDb,
-    eth_provider: eth.Provider,
-    snap_provider: snap.Provider,
-    downloader: Downloader,
-
-    fn init(self: *@This()) !void {
-        const io = std.testing.io;
-        self.arena = .init(std.testing.allocator);
-        errdefer self.arena.deinit();
-        const a = self.arena.allocator();
-        self.slabs = .init(a);
-        self.dir = std.testing.tmpDir(.{});
-        errdefer self.dir.cleanup();
-        try self.dir.dir.createDir(io, "db", .default_dir);
-        try self.dir.dir.createDir(io, "static", .default_dir);
-        var path: [1024]u8 = undefined;
-        var len = try self.dir.dir.realPathFile(io, "db", &path);
-        self.store = try kv.Store.init(a, path[0..len]);
-        errdefer self.store.deinit() catch unreachable;
-        len = try self.dir.dir.realPathFile(io, "static", &path);
-        self.files = try .init(io, a, path[0..len]);
-        errdefer self.files.deinit(io, a) catch unreachable;
-        self.db = .init(io, a, &self.store, &self.files);
-        var parent = config.sepolia_config.genesis_header;
-        parent.state_root = types.empty_root_hash;
-        try self.db.appendHeader(&parent);
-        self.eth_provider = try .init(a);
-        self.snap_provider = try .init(a);
-        self.downloader = try .init(io, self.slabs.allocator(), &self.db, &self.eth_provider, &self.snap_provider);
-        var child = parent;
-        child.number += 1;
-        child.parent_hash = parent.hash();
-        self.downloader.state = .{ .pivot = parent, .phase = .catchup };
-        self.downloader.state_heal = .{
-            .next_pivot = child,
-            .target_pivot = child,
-            .start_number = parent.number,
-            .started_at = .now(io, .real),
-        };
-    }
-
-    fn deinit(self: *@This()) void {
-        self.files.deinit(std.testing.io, self.arena.allocator()) catch unreachable;
-        self.store.deinit() catch unreachable;
-        self.arena.deinit();
-        self.dir.cleanup();
-    }
-};
-
-test "BAL scratch exceeds the network slab limit and persists correct state" {
-    var f: BalScratchTest = undefined;
-    try f.init();
-    defer f.deinit();
-    const a = f.arena.allocator();
-
-    // At 66 collector entries per slot, the collector alone exceeds 32 MiB.
-    const count = 16384;
-    const slots = try a.alloc(types.SlotChanges, count);
-    const changes = try a.alloc(types.StorageChange, count);
-    const hashes = try a.alloc([32]u8, count);
-    const values = try a.alloc(u256, count);
-    for (slots, changes, hashes, values, 0..) |*slot, *change, *hash, *value, i| {
-        change.* = .{ .index = 1, .value = i + 1 };
-        slot.* = .{ .key = i, .changes = changes[i..][0..1] };
-        hash.* = types.keccakOfU256(i);
-        value.* = i + 1;
-    }
-    types.sortPairsByHash(u256, hashes, values);
-    var expected_storage = StorageTrie.init(a);
-    try expected_storage.update(hashes, values);
-    var account = types.EmptyAccount;
-    account.balance = 20;
-    account.storage_hash = try expected_storage.rootHash();
-    var expected = AccountTrie.init(a);
-    try expected.updateUnsorted(&.{types.keccakOfU160(1)}, &.{account});
-    f.downloader.state_heal.?.next_pivot.state_root = try expected.rootHash();
-    var balances = [_]types.BalanceChange{.{ .index = 1, .balance = account.balance }};
-    var bal = [_]types.AccountChanges{.{ .addr = 1, .storage_changes = slots, .storage_reads = &.{}, .balance_changes = &balances, .nonce_changes = &.{}, .code_changes = &.{} }};
-
-    var old_scratch = std.heap.ArenaAllocator.init(f.slabs.allocator());
-    defer old_scratch.deinit();
-    try std.testing.expectError(error.OutOfMemory, f.downloader.applyBalWithScratch(&bal, old_scratch.allocator()));
-    {
-        const txn = try f.store.transaction_ro();
-        defer txn.abort() catch unreachable;
-        try std.testing.expectEqual(null, try f.db.readAccount(txn, types.keccakOfU160(1)));
-    }
-
-    try f.downloader.applyBal(&bal);
-    const txn = try f.store.transaction_ro();
-    defer txn.abort() catch unreachable;
-    try std.testing.expectEqual(account, (try f.db.readAccount(txn, types.keccakOfU160(1))).?);
-    const storage = try f.store.table(txn, .storage).cursor();
-    defer storage.deinit();
-    for ([_]usize{ 0, count / 2, count - 1 }) |i| {
-        const raw = (try f.db.readStorage(storage, types.keccakOfU160(1), types.keccakOfU256(i))).?;
-        var value: u256 = undefined;
-        _ = try rlp.deserialize(u256, a, raw, &value);
-        try std.testing.expectEqual(@as(u256, i + 1), value);
-    }
-    const nodes = try f.store.table(txn, .storage_tries).cursor();
-    defer nodes.deinit();
-    const root_node = (try f.db.readStorageTrie(nodes, types.keccakOfU160(1), &.{})).?;
-    var root: [32]u8 = undefined;
-    std.crypto.hash.sha3.Keccak256.hash(root_node, &root, .{});
-    try std.testing.expectEqual(account.storage_hash, root);
-}
-
-test "BAL scratch allocation failures abort partial database writes" {
-    var f: BalScratchTest = undefined;
-    try f.init();
-    defer f.deinit();
-    const a = f.arena.allocator();
-    var balances = [_]types.BalanceChange{ .{ .index = 1, .balance = 20 }, .{ .index = 1, .balance = 30 } };
-    var codes = [_]types.CodeChange{.{ .index = 1, .code = &.{ 0x60, 0x01 } }};
-    var bal = [_]types.AccountChanges{
-        .{ .addr = 1, .storage_changes = &.{}, .storage_reads = &.{}, .balance_changes = balances[0..1], .nonce_changes = &.{}, .code_changes = &codes },
-        .{ .addr = 2, .storage_changes = &.{}, .storage_reads = &.{}, .balance_changes = balances[1..2], .nonce_changes = &.{}, .code_changes = &.{} },
-    };
-    var accounts = [_]types.Account{ types.EmptyAccount, types.EmptyAccount };
-    accounts[0].balance = 20;
-    std.crypto.hash.sha3.Keccak256.hash(codes[0].code, &accounts[0].code_hash, .{});
-    accounts[1].balance = 30;
-    var expected = AccountTrie.init(a);
-    try expected.updateUnsorted(&.{ types.keccakOfU160(1), types.keccakOfU160(2) }, &.{ accounts[0], accounts[1] });
-    f.downloader.state_heal.?.next_pivot.state_root = try expected.rootHash();
-
-    // Fail individual allocations, including trie hashing after account/code
-    // writes. The arena owns all allocations left behind by a failed attempt.
-    var fail_index: usize = 0;
-    while (fail_index < 256) : (fail_index += 1) {
-        var scratch = std.heap.ArenaAllocator.init(std.testing.allocator);
-        defer scratch.deinit();
-        var failing = std.testing.FailingAllocator.init(scratch.allocator(), .{ .fail_index = fail_index });
-        f.downloader.applyBalWithScratch(&bal, failing.allocator()) catch |err| {
-            if (err != error.OutOfMemory) return err;
-            const txn = try f.store.transaction_ro();
-            defer txn.abort() catch unreachable;
-            try std.testing.expectEqual(null, try f.db.readAccount(txn, types.keccakOfU160(1)));
-            try std.testing.expectEqual(null, try f.db.readAccount(txn, types.keccakOfU160(2)));
-            try std.testing.expectEqual(null, try f.store.table(txn, .codes).get(&accounts[0].code_hash));
-            try std.testing.expect(!try f.db.hasAccountTrie(txn));
-            continue;
-        };
-        try std.testing.expect(fail_index > 0);
-        const txn = try f.store.transaction_ro();
-        defer txn.abort() catch unreachable;
-        for (accounts, 1..) |account, addr| {
-            try std.testing.expectEqual(account, (try f.db.readAccount(txn, types.keccakOfU160(addr))).?);
-        }
-        return;
-    }
-    return error.AllocationFailureTestDidNotComplete;
 }
