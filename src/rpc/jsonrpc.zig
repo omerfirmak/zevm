@@ -102,12 +102,16 @@ const Handler = struct {
                 args[1] = io;
                 args[2] = allocator;
 
+                // Handlers and their results may borrow parsed argument slices.
+                // Keep them alive until the result has been serialized too.
+                var args_arena = std.heap.ArenaAllocator.init(allocator);
+                defer args_arena.deinit();
                 if (args.len > 3) {
                     const JsonArgs = ExtractSubTuple(FullArgs, 3);
-                    const parsed = try std.json.parseFromSlice(JsonArgs, allocator, args_json.raw, .{});
-                    defer parsed.deinit();
+                    const parsed = std.json.parseFromSliceLeaky(JsonArgs, args_arena.allocator(), args_json.raw, .{}) catch |err|
+                        return if (err == error.OutOfMemory) err else Server.Errors.InvalidParams;
                     inline for (3..args.len) |index| {
-                        args[index] = parsed.value[index - 3];
+                        args[index] = parsed[index - 3];
                     }
                 }
 
@@ -211,12 +215,16 @@ test "server" {
             if (a == b) return error.No;
             return self.a + a + b;
         }
+        pub fn echo(_: *Self, _: std.Io, _: std.mem.Allocator, values: []const u64) ![]const u64 {
+            return values;
+        }
     };
 
     var api: API = .{};
     var server: Server = .{};
     defer server.deinit(std.testing.allocator);
     try server.register(std.testing.allocator, "sum", &api, API.sum);
+    try server.register(std.testing.allocator, "echo", &api, API.echo);
 
     for ([_]struct {
         input: []const u8,
@@ -244,6 +252,22 @@ test "server" {
             ,
             .expected =
             \\{"jsonrpc":"2.0","error":{"code":-32601,"message":"MethodNotFound"},"id":1}
+            ,
+        },
+        .{
+            .input =
+            \\{"jsonrpc":"2.0","method":"echo","params":[[1,2,3]],"id":1}
+            ,
+            .expected =
+            \\{"jsonrpc":"2.0","result":[1,2,3],"id":1}
+            ,
+        },
+        .{
+            .input =
+            \\{"jsonrpc":"2.0","method":"echo","params":[[1,2,true]],"id":1}
+            ,
+            .expected =
+            \\{"jsonrpc":"2.0","error":{"code":-32602,"message":"InvalidParams"},"id":1}
             ,
         },
         .{
