@@ -28,6 +28,21 @@ pub const View = struct {
         self.txn.abort() catch {};
     }
 
+    pub const BlockIterator = struct {
+        block: ?*const Engine.Block,
+        txn_head: u64,
+
+        pub fn next(self: *BlockIterator) ?*const Engine.Block {
+            const block = self.block orelse return null;
+            self.block = if (block.post.header.number > self.txn_head + 1) block.parent else null;
+            return block;
+        }
+    };
+
+    pub fn blocks(self: *const View) BlockIterator {
+        return .{ .block = self.head, .txn_head = self.txn_head };
+    }
+
     pub fn clone(self: *const View) !View {
         var v = self.*;
         v.txn = try self.txn.clone(null);
@@ -63,9 +78,8 @@ pub const View = struct {
     pub fn account(self: *const View, addr: u160) !?types.Account {
         try self.enter();
         defer self.exit();
-        var it = self.head;
-        while (it) |head| : (it = head.parent) {
-            if (head.post.header.number <= self.txn_head) break;
+        var it = self.blocks();
+        while (it.next()) |head| {
             const entry = head.post.state_diff.accounts.getPtr(addr) orelse continue;
             if (entry.changes.readOnly()) continue;
             const diff = try entry.changes.accountDiff();
@@ -83,9 +97,8 @@ pub const View = struct {
     pub fn storage(self: *const View, key: types.StorageLookup) !?u256 {
         try self.enter();
         defer self.exit();
-        var it = self.head;
-        while (it) |head| : (it = head.parent) {
-            if (head.post.header.number <= self.txn_head) break;
+        var it = self.blocks();
+        while (it.next()) |head| {
             const entry = head.post.state_diff.slots.getPtr(key) orelse continue;
             if (entry.slot_changes.changes.len > 0) return entry.slot_changes.lastValue();
         }
@@ -95,9 +108,8 @@ pub const View = struct {
     pub fn code(self: *const View, hash: [32]u8) !?[]const u8 {
         try self.enter();
         defer self.exit();
-        var it = self.head;
-        while (it) |head| : (it = head.parent) {
-            if (head.post.header.number <= self.txn_head) break;
+        var it = self.blocks();
+        while (it.next()) |head| {
             var accounts = head.post.state_diff.accounts.valueIterator();
             while (accounts.next()) |entry| {
                 for (entry.changes.code_changes) |c| {
@@ -111,9 +123,8 @@ pub const View = struct {
     pub fn blockHash(self: *const View, number: u64) !?u256 {
         try self.enter();
         defer self.exit();
-        var it = self.head;
-        while (it) |head| : (it = head.parent) {
-            if (head.post.header.number <= self.txn_head) break;
+        var it = self.blocks();
+        while (it.next()) |head| {
             if (head.post.header.number == number) return std.mem.readInt(u256, &head.post.header.hash(), .big);
             if (head.post.header.number < number) break;
         }
@@ -138,9 +149,8 @@ pub const AccountTrieResolver = struct {
 
     fn resolve(ptr: *anyopaque, allocator: std.mem.Allocator, path: []const u8, node_hash: [32]u8) anyerror!?trie.Trie.NodeResolver.Resolved {
         const self: *AccountTrieResolver = @ptrCast(@alignCast(ptr));
-        var it = self.view.head;
-        while (it) |head| : (it = head.parent) {
-            if (head.post.header.number <= self.view.txn_head) break;
+        var it = self.view.blocks();
+        while (it.next()) |head| {
             if (head.post.account_collector.hash_map.?.get(node_hash)) |encoded| return .{ .rlp = encoded };
         }
         const db = self.db.resolver();
@@ -167,9 +177,8 @@ pub const StorageTrieResolver = struct {
 
     fn resolve(ptr: *anyopaque, allocator: std.mem.Allocator, path: []const u8, node_hash: [32]u8) anyerror!?trie.Trie.NodeResolver.Resolved {
         const self: *StorageTrieResolver = @ptrCast(@alignCast(ptr));
-        var it = self.view.head;
-        while (it) |head| : (it = head.parent) {
-            if (head.post.header.number <= self.view.txn_head) break;
+        var it = self.view.blocks();
+        while (it.next()) |head| {
             const entry = head.post.state_diff.accounts.getPtr(self.addr) orelse continue;
             const collector = entry.storage_trie_collector orelse continue;
             if (collector.hash_map.?.get(node_hash)) |encoded| return .{ .rlp = encoded };

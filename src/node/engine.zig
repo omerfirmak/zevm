@@ -183,7 +183,10 @@ pub const Engine = struct {
             .forkchoice = self,
             .generation = generation,
             .txn_head = state_head.number,
-            .head = if (head) |h| h.block else null,
+            .head = if (head) |h|
+                if (h.block.post.header.number > state_head.number) h.block else null
+            else
+                null,
             .eth_db = self.eth_db,
             .txn = txn,
         };
