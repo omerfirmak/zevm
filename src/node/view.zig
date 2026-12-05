@@ -9,7 +9,7 @@ const trie_db = @import("../db/trie.zig");
 const kv = @import("../db/kv.zig");
 
 const EthDb = @import("../db/eth.zig").Eth;
-const Forkchoice = @import("engine.zig").Forkchoice;
+const Engine = @import("engine.zig").Engine;
 const DbState = @import("../db/state.zig").CommittedState;
 const AccountTrie = @import("../trie/account_trie.zig").AccountTrie;
 const StorageTrie = @import("../trie/storage_trie.zig").StorageTrie;
@@ -17,10 +17,10 @@ const StorageTrie = @import("../trie/storage_trie.zig").StorageTrie;
 pub const Errors = @import("../db/state.zig").Errors || error{StaleState};
 
 pub const View = struct {
-    forkchoice: *Forkchoice,
+    forkchoice: *Engine,
     generation: u64,
     txn_head: u64,
-    head: ?*const Forkchoice.Head,
+    head: ?*const Engine.Head,
     eth_db: *EthDb,
     txn: kv.Transaction,
 
@@ -51,13 +51,13 @@ pub const View = struct {
     }
 
     pub fn enter(self: *const View) !void {
-        _ = self.forkchoice.readers[self.generation % 3].fetchAdd(1, .seq_cst);
+        _ = self.forkchoice.readers[self.generation % self.forkchoice.readers.len].fetchAdd(1, .seq_cst);
         errdefer self.exit();
         if (self.forkchoice.generation.load(.seq_cst) > self.generation + 1) return error.StaleState;
     }
 
     pub fn exit(self: *const View) void {
-        _ = self.forkchoice.readers[self.generation % 3].fetchSub(1, .release);
+        _ = self.forkchoice.readers[self.generation % self.forkchoice.readers.len].fetchSub(1, .release);
     }
 
     pub fn account(self: *const View, addr: u160) !?types.Account {

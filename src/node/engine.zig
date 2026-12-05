@@ -14,22 +14,57 @@ const EthDb = @import("../db/eth.zig").Eth;
 const List = @import("../free_list.zig").List;
 const View = @import("view.zig").View;
 
+const persistance_lag_epochs = 2;
+
 pub const Engine = struct {
     const Self = @This();
+
+    const Epoch = struct {
+        arena: std.heap.ArenaAllocator,
+        heads: std.AutoHashMapUnmanaged([32]u8, *Head),
+
+        pub fn init(allocator: std.mem.Allocator) Epoch {
+            return .{ .arena = .init(allocator), .heads = .empty };
+        }
+
+        pub fn reset(self: *Epoch) void {
+            const arena_retain_limit = (1 << 25) - 64; // 32MiB
+            self.arena.reset(.{ .retain_with_limit = arena_retain_limit });
+            self.heads = .empty;
+        }
+    };
+
+    pub const Head = struct {
+        block: validator.ValidatedBlock,
+        parent: ?*const Head,
+    };
 
     cfg: *const Config,
     io: std.Io,
     allocator: std.mem.Allocator,
     eth_db: *EthDb,
-    forkchoice: Forkchoice,
+
+    lock: std.Io.Mutex,
+    generation: std.atomic.Value(u64),
+    readers: []std.atomic.Value(u64),
+    progress: []Epoch,
 
     pub fn init(io: std.Io, allocator: std.mem.Allocator, cfg: *const Config, eth_db: *EthDb) !Self {
+        const readers = try allocator.alloc(std.atomic.Value(u64), persistance_lag_epochs);
+        @memset(readers, .init(0));
+        const progress = try allocator.alloc(Epoch, persistance_lag_epochs + 1);
+        @memset(progress, .init(allocator));
+
         return .{
             .io = io,
             .allocator = allocator,
             .eth_db = eth_db,
-            .forkchoice = try .init(allocator),
             .cfg = cfg,
+
+            .lock = .init,
+            .generation = .init(0),
+            .readers = readers,
+            .progress = progress,
         };
     }
 
@@ -40,16 +75,14 @@ pub const Engine = struct {
         parent_beacon_block_root: [32]u8,
         execution_requests: []const []const u8,
     ) !PayloadStatus {
-        self.forkchoice.lock.lockUncancelable(self.io);
-        const known = for (self.forkchoice.progress.storage) |*node| {
-            if (node.elem.heads.contains(payload.block_hash)) break true;
+        self.lock.lockUncancelable(self.io);
+        const known = for (self.progress) |*node| {
+            if (node.heads.contains(payload.block_hash)) break true;
         } else false;
-        self.forkchoice.lock.unlock(self.io);
+        self.lock.unlock(self.io);
         if (known) return .valid(payload.block_hash);
 
-        var view = self.forkchoice.view(
-            self.io,
-            self.eth_db,
+        var view = self.openView(
             payload.parent_hash,
         ) catch |err| return if (err == error.UnknownBlock) PayloadStatus.syncing else err;
         defer view.deinit();
@@ -59,7 +92,10 @@ pub const Engine = struct {
         else
             try self.eth_db.readHeader(view.txn_head) orelse return error.MissingHeader;
 
-        const epoch_arena = self.forkchoice.progress.head().arena.allocator(); // todo: pick the proper epoch
+        // const epoch_number, _ = payload.epoch();
+        const epoch_number = 0;
+        const epoch_index = epoch_number % self.progress.len;
+        const epoch_arena = self.progress[epoch_index].arena.allocator();
         const block = payload.toBlock(
             comptime processor.Spec.fromFork(.Amsterdam),
             epoch_arena,
@@ -73,7 +109,7 @@ pub const Engine = struct {
             else => .invalid(err),
         };
 
-        const head = try epoch_arena.create(Forkchoice.Head);
+        const head = try epoch_arena.create(Head);
         head.* = .{
             .block = validator.Validator.init(self.allocator, self.eth_db).validate(
                 self.io,
@@ -85,9 +121,9 @@ pub const Engine = struct {
             .parent = view.head,
         };
 
-        self.forkchoice.lock.lockUncancelable(self.io);
-        defer self.forkchoice.lock.unlock(self.io);
-        try self.forkchoice.progress.head().heads.put(epoch_arena, payload.block_hash, head);
+        self.lock.lockUncancelable(self.io);
+        defer self.lock.unlock(self.io);
+        try self.progress[epoch_index].heads.put(epoch_arena, payload.block_hash, head);
 
         return .valid(payload.block_hash);
     }
@@ -96,11 +132,11 @@ pub const Engine = struct {
         self: *Self,
         state: ForkchoiceState,
     ) !PayloadStatus {
-        self.forkchoice.lock.lockUncancelable(self.io);
-        const known = for (self.forkchoice.progress.storage) |*node| {
-            if (node.elem.heads.contains(state.head_block_hash)) break true;
+        self.lock.lockUncancelable(self.io);
+        const known = for (self.progress) |*node| {
+            if (node.heads.contains(state.head_block_hash)) break true;
         } else false;
-        self.forkchoice.lock.unlock(self.io);
+        self.lock.unlock(self.io);
         if (known) return .valid(state.head_block_hash);
 
         const txn = try self.eth_db.kv_store.transaction_ro();
@@ -109,57 +145,24 @@ pub const Engine = struct {
         if (!std.mem.eql(u8, &state_head.hash, &state.head_block_hash)) return .syncing;
         return .valid(state.head_block_hash);
     }
-};
 
-pub const Forkchoice = struct {
-    const Self = @This();
-    const Epoch = struct {
-        arena: std.heap.ArenaAllocator,
-        heads: std.AutoHashMapUnmanaged([32]u8, *Head),
-
-        pub fn init(allocator: std.mem.Allocator) Epoch {
-            return .{ .arena = .init(allocator), .heads = .empty };
-        }
-    };
-    pub const Head = struct {
-        block: validator.ValidatedBlock,
-        parent: ?*const Head,
-    };
-
-    lock: std.Io.Mutex,
-    generation: std.atomic.Value(u64),
-    readers: []std.atomic.Value(u64),
-    progress: List(Epoch),
-
-    pub fn init(allocator: std.mem.Allocator) !Self {
-        const num_epochs = 4;
-        const readers = try allocator.alloc(std.atomic.Value(u64), num_epochs - 1);
-        @memset(readers, .init(0));
-        return .{
-            .lock = .init,
-            .generation = .init(0),
-            .readers = readers,
-            .progress = try .initDefault(allocator, num_epochs, .init(allocator)),
-        };
-    }
-
-    pub fn view(self: *Self, io: std.Io, eth_db: *EthDb, hash: [32]u8) !View {
-        self.lock.lockUncancelable(io);
-        const head: ?*const Head = for (self.progress.storage) |*node| {
-            if (node.elem.heads.get(hash)) |head| break head;
+    pub fn openView(self: *Self, hash: [32]u8) !View {
+        self.lock.lockUncancelable(self.io);
+        const head: ?*const Head = for (self.progress) |*node| {
+            if (node.heads.get(hash)) |head| break head;
         } else null;
         const generation = self.generation.load(.monotonic);
-        self.lock.unlock(io);
+        self.lock.unlock(self.io);
 
-        const txn = try eth_db.kv_store.transaction_ro();
+        const txn = try self.eth_db.kv_store.transaction_ro();
         errdefer txn.abort() catch {};
-        const state_head = try eth_db.readStateHead(txn) orelse return error.MissingStateHead;
+        const state_head = try self.eth_db.readStateHead(txn) orelse return error.MissingStateHead;
         const v: View = .{
             .forkchoice = self,
             .generation = generation,
             .txn_head = state_head.number,
             .head = head,
-            .eth_db = eth_db,
+            .eth_db = self.eth_db,
             .txn = txn,
         };
 
@@ -329,6 +332,10 @@ pub const ExecutionPayload = struct {
         };
         try validateVersionedHashes(&block, versioned_hashes);
         return block;
+    }
+
+    pub fn epoch(self: *const ExecutionPayload) struct { u64, bool } {
+        return .{ self.slot_number / 32, self.slot_number % 32 == 0 };
     }
 };
 
