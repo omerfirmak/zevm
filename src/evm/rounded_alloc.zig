@@ -29,21 +29,21 @@ pub const RoundedAllocator = struct {
 
     fn alloc(ctx: *anyopaque, n: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
         const self: *RoundedAllocator = @ptrCast(@alignCast(ctx));
-        return self.backing.vtable.alloc(self.backing.ptr, round(n), alignment, ret_addr);
+        return self.backing.rawAlloc(round(n), alignment, ret_addr);
     }
 
     fn resize(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
         const self: *RoundedAllocator = @ptrCast(@alignCast(ctx));
-        return self.backing.vtable.resize(self.backing.ptr, buf.ptr[0..round(buf.len)], alignment, round(new_len), ret_addr);
+        return self.backing.rawResize(buf.ptr[0..round(buf.len)], alignment, round(new_len), ret_addr);
     }
 
     fn remap(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
         const self: *RoundedAllocator = @ptrCast(@alignCast(ctx));
-        return self.backing.vtable.remap(self.backing.ptr, buf.ptr[0..round(buf.len)], alignment, round(new_len), ret_addr);
+        return self.backing.rawRemap(buf.ptr[0..round(buf.len)], alignment, round(new_len), ret_addr);
     }
 
     fn free(ctx: *anyopaque, buf: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
         const self: *RoundedAllocator = @ptrCast(@alignCast(ctx));
-        self.backing.vtable.free(self.backing.ptr, buf.ptr[0..round(buf.len)], alignment, ret_addr);
+        self.backing.rawFree(buf.ptr[0..round(buf.len)], alignment, ret_addr);
     }
 };
