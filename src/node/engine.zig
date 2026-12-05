@@ -85,7 +85,11 @@ pub const Engine = struct {
         var view = self.openView(
             payload.parent_hash,
         ) catch |err| return if (err == error.UnknownBlock) PayloadStatus.syncing else err;
-        defer view.deinit();
+        try view.enter();
+        defer {
+            view.exit();
+            view.deinit();
+        }
 
         const parent_header = if (view.head) |h|
             h.block.header
