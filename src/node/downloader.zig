@@ -1785,7 +1785,7 @@ pub const Downloader = struct {
             const updated: ?types.Account = if (account.isEmpty()) null else account;
             if (account_trie) |*at| try at.updateUnsorted(&.{addr_hash}, &.{updated});
             if (updated) |acc| {
-                try self.eth_db.writeAccount(allocator, txn, addr_hash, acc);
+                try self.eth_db.writeAccount(txn, addr_hash, acc);
             } else try self.eth_db.deleteAccount(txn, addr_hash);
         }
 

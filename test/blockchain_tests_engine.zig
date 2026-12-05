@@ -259,7 +259,7 @@ fn seedPreState(
             .code_hash = code_hash,
             .storage_hash = storage_hash,
         };
-        try eth_db.writeAccount(arena, txn, addr_hash.*, acc.*.?);
+        try eth_db.writeAccount(txn, addr_hash.*, acc.*.?);
     }
 
     if (accounts.len > 0) {

@@ -125,13 +125,10 @@ pub const Eth = struct {
         };
     }
 
-    pub fn writeAccount(self: *Self, allocator: std.mem.Allocator, txn: kv.Transaction, hash: [32]u8, account: types.Account) !void {
+    pub fn writeAccount(self: *Self, txn: kv.Transaction, hash: [32]u8, account: types.Account) !void {
         const table = self.kv_store.table(txn, .accounts);
-
-        var list = std.array_list.Managed(u8).init(allocator);
-        defer list.deinit();
-
-        try rlp.serialize(SlimAccount, allocator, .{
+        var buf: [256]u8 = undefined;
+        try table.set(&hash, try rlp.serializeToSlice(SlimAccount, .{
             .nonce = @intCast(account.nonce),
             .balance = account.balance,
             .root = if (std.mem.eql(u8, &types.empty_root_hash, &account.storage_hash))
@@ -142,9 +139,7 @@ pub const Eth = struct {
                 &[_]u8{}
             else
                 @constCast(&account.code_hash),
-        }, &list);
-
-        try table.set(&hash, list.items, .Upsert);
+        }, &buf), .Upsert);
     }
 
     pub fn writeCode(self: *Self, txn: kv.Transaction, code: []const u8) ![32]u8 {
@@ -374,7 +369,6 @@ pub const Eth = struct {
 
     pub fn applyBal(
         self: *Self,
-        allocator: std.mem.Allocator,
         txn: kv.Transaction,
         bal: types.HashedBlockAccessLists,
         storage_roots: []const ?[32]u8,
@@ -396,7 +390,7 @@ pub const Eth = struct {
 
             if (account.isEmpty()) {
                 try self.deleteAccount(txn, addr_hash);
-            } else try self.writeAccount(allocator, txn, addr_hash, account);
+            } else try self.writeAccount(txn, addr_hash, account);
         }
     }
 };
@@ -459,7 +453,7 @@ test "empty dir" {
     };
 
     for (accs) |acc| {
-        try eth.writeAccount(std.testing.allocator, txn, hash, acc);
+        try eth.writeAccount(txn, hash, acc);
         const read_acc = try eth.readAccount(txn, hash);
         try std.testing.expectEqual(acc, read_acc);
     }
