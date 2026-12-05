@@ -187,6 +187,7 @@ fn runEngineTest(io: std.Io, gpa: std.mem.Allocator, test_case: *const EngineTes
     cfg.fork_schedule.inner[@backingInt(fork)] = 0;
 
     var eng: engine.Engine = try .init(io, arena.allocator(), &cfg, &eth_db);
+    defer eng.deinit();
 
     // Initial forkchoice update to genesis to establish the chain head.
     try expectForkchoiceValid(&eng, test_case.genesisBlockHeader.hash.bytes);

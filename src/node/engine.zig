@@ -14,6 +14,7 @@ const EthDb = @import("../db/eth.zig").Eth;
 const List = @import("../free_list.zig").List;
 const View = @import("view.zig").View;
 
+const epoch_blocks = 32;
 const persistance_lag_epochs = 2;
 
 pub const Engine = struct {
@@ -30,7 +31,7 @@ pub const Engine = struct {
 
         pub fn reset(self: *Epoch) void {
             const arena_retain_limit = (1 << 25) - 64; // 32MiB
-            self.arena.reset(.{ .retain_with_limit = arena_retain_limit });
+            _ = self.arena.reset(.{ .retain_with_limit = arena_retain_limit });
             self.blocks = .empty;
             self.head = null;
         }
@@ -39,6 +40,11 @@ pub const Engine = struct {
     pub const Block = struct {
         post: validator.ValidatedBlock,
         parent: ?*const Block,
+    };
+
+    const Persistance = struct {
+        last_persisted_epoch: ?u64,
+        task: ?std.Io.Future(anyerror!void),
     };
 
     cfg: *const Config,
@@ -50,11 +56,13 @@ pub const Engine = struct {
     generation: std.atomic.Value(u64),
     readers: []std.atomic.Value(u64),
     progress: []Epoch,
+    persistance: Persistance,
 
     pub fn init(io: std.Io, allocator: std.mem.Allocator, cfg: *const Config, eth_db: *EthDb) !Self {
-        const readers = try allocator.alloc(std.atomic.Value(u64), persistance_lag_epochs);
+        const readers = try allocator.alloc(std.atomic.Value(u64), 3);
         @memset(readers, .init(0));
-        const progress = try allocator.alloc(Epoch, persistance_lag_epochs + 1);
+        // filling, reorg window, being persisted, persisted but still readable
+        const progress = try allocator.alloc(Epoch, persistance_lag_epochs + 2);
         @memset(progress, .init(allocator));
 
         return .{
@@ -64,10 +72,18 @@ pub const Engine = struct {
             .cfg = cfg,
 
             .lock = .init,
-            .generation = .init(0),
+            .generation = .init(2),
             .readers = readers,
             .progress = progress,
+            .persistance = .{ .last_persisted_epoch = null, .task = null },
         };
+    }
+
+    pub fn deinit(self: *Self) void {
+        if (self.persistance.task) |*task| task.await(self.io) catch {};
+        for (self.progress) |*epoch| epoch.arena.deinit();
+        self.allocator.free(self.progress);
+        self.allocator.free(self.readers);
     }
 
     pub fn newPayload(
@@ -96,8 +112,10 @@ pub const Engine = struct {
         else
             try self.eth_db.readHeader(view.txn_head) orelse return error.MissingHeader;
 
-        // const epoch_number, _ = payload.epoch();
-        const epoch_number = 0;
+        const epoch_number, const new_epoch = payload.epoch();
+        if (new_epoch and epoch_number >= persistance_lag_epochs)
+            try self.startPersistance(epoch_number - persistance_lag_epochs);
+
         const epoch_index = epoch_number % self.progress.len;
         const epoch_arena = self.progress[epoch_index].arena.allocator();
         const block = payload.toBlock(
@@ -185,6 +203,90 @@ pub const Engine = struct {
         return for (self.progress) |*node| {
             if (node.blocks.get(hash)) |head| break .{ .block = head, .epoch = node };
         } else null;
+    }
+
+    pub fn startPersistance(self: *Self, number: u64) !void {
+        self.lock.lockUncancelable(self.io);
+        defer self.lock.unlock(self.io);
+        if (self.persistance.last_persisted_epoch) |last| {
+            if (last >= number) return;
+        }
+        self.persistance.last_persisted_epoch = number;
+
+        if (self.persistance.task) |task| {
+            var previous = task;
+            self.persistance.task = null;
+            try previous.await(self.io);
+
+            const generation = self.generation.fetchAdd(1, .acq_rel) + 1;
+            const draining = &self.readers[(generation - 2) % self.readers.len];
+            while (draining.load(.acquire) != 0) std.atomic.spinLoopHint();
+            if (number >= 2) self.progress[(number - 2) % self.progress.len].reset();
+        }
+        // persistEpoch must not take the lock, it may run inline here
+        self.persistance.task = self.io.async(Engine.persistEpoch, .{ self, number });
+    }
+
+    pub fn persistEpoch(self: *Self, number: u64) anyerror!void {
+        const txn = try self.eth_db.kv_store.transaction_rw();
+        errdefer txn.abort() catch {};
+
+        var scratch_arena = std.heap.ArenaAllocator.init(self.allocator);
+        defer scratch_arena.deinit();
+        const scratch = scratch_arena.allocator();
+
+        const state_head = try self.eth_db.readStateHead(txn) orelse return error.MissingStateHead;
+        const epoch_index = number % self.progress.len;
+        const epoch = &self.progress[epoch_index];
+
+        var blocks: [epoch_blocks]*const validator.ValidatedBlock = @splat(undefined);
+        var blocks_start_index: usize = blocks.len;
+
+        var it: ?*const Block = epoch.head;
+        while (it) |block| : (it = block.parent) {
+            const slot_number = block.post.header.slot_number.?;
+            if (slot_number / epoch_blocks != number) break;
+
+            blocks_start_index -= 1;
+            blocks[blocks_start_index] = &block.post;
+
+            if (slot_number % epoch_blocks == 0) break;
+        }
+        if (blocks_start_index == blocks.len) {
+            return txn.abort() catch {};
+        }
+
+        if (!std.meta.eql(
+            state_head.hash,
+            blocks[blocks_start_index].header.parent_hash,
+        )) return error.PersistanceGap;
+
+        var headers: [epoch_blocks]types.BlockHeader = @splat(undefined);
+        for (
+            blocks[blocks_start_index..],
+            headers[blocks_start_index..],
+        ) |block, *header| {
+            header.* = block.header;
+
+            const storage_roots = try scratch.alloc(?[32]u8, block.hashed_bal.changes.len);
+            for (block.hashed_bal.changes, storage_roots) |changes, *root| {
+                root.* = if (block.state_diff.accounts.getPtr(changes.addr)) |entry| entry.post_storage_root else null;
+            }
+            try self.eth_db.applyBal(txn, block.hashed_bal, storage_roots);
+            for (block.storage_collectors, block.hashed_bal.account_hashes) |maybe_collector, account_hash| {
+                var collector = maybe_collector orelse continue;
+                try self.eth_db.commitStorageTrieNodes(txn, account_hash, &collector);
+            }
+            var account_collector = block.account_collector;
+            try self.eth_db.commitAccountTrieNodes(txn, &account_collector);
+        }
+
+        try self.eth_db.appendHeaders(headers[blocks_start_index..]);
+        try self.eth_db.writeStateHead(txn, .{
+            .number = headers[headers.len - 1].number,
+            .hash = headers[headers.len - 1].hash(),
+        });
+        try txn.commit();
     }
 };
 
@@ -345,7 +447,7 @@ pub const ExecutionPayload = struct {
     }
 
     pub fn epoch(self: *const ExecutionPayload) struct { u64, bool } {
-        return .{ self.slot_number / 32, self.slot_number % 32 == 0 };
+        return .{ self.slot_number / epoch_blocks, self.slot_number % epoch_blocks == 0 };
     }
 };
 
