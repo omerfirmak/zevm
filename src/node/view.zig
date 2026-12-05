@@ -20,7 +20,7 @@ pub const View = struct {
     forkchoice: *Engine,
     generation: u64,
     txn_head: u64,
-    head: ?*const Engine.Head,
+    head: ?*const Engine.Block,
     eth_db: *EthDb,
     txn: kv.Transaction,
 
@@ -65,8 +65,8 @@ pub const View = struct {
         defer self.exit();
         var it = self.head;
         while (it) |head| : (it = head.parent) {
-            if (head.block.header.number <= self.txn_head) break;
-            const entry = head.block.state_diff.accounts.getPtr(addr) orelse continue;
+            if (head.post.header.number <= self.txn_head) break;
+            const entry = head.post.state_diff.accounts.getPtr(addr) orelse continue;
             if (entry.changes.readOnly()) continue;
             const diff = try entry.changes.accountDiff();
 
@@ -85,8 +85,8 @@ pub const View = struct {
         defer self.exit();
         var it = self.head;
         while (it) |head| : (it = head.parent) {
-            if (head.block.header.number <= self.txn_head) break;
-            const entry = head.block.state_diff.slots.getPtr(key) orelse continue;
+            if (head.post.header.number <= self.txn_head) break;
+            const entry = head.post.state_diff.slots.getPtr(key) orelse continue;
             if (entry.slot_changes.changes.len > 0) return entry.slot_changes.lastValue();
         }
         return null;
@@ -97,8 +97,8 @@ pub const View = struct {
         defer self.exit();
         var it = self.head;
         while (it) |head| : (it = head.parent) {
-            if (head.block.header.number <= self.txn_head) break;
-            var accounts = head.block.state_diff.accounts.valueIterator();
+            if (head.post.header.number <= self.txn_head) break;
+            var accounts = head.post.state_diff.accounts.valueIterator();
             while (accounts.next()) |entry| {
                 for (entry.changes.code_changes) |c| {
                     if (std.mem.eql(u8, &crypto.keccak256(c.code), &hash)) return c.code; // todo avoid
@@ -113,9 +113,9 @@ pub const View = struct {
         defer self.exit();
         var it = self.head;
         while (it) |head| : (it = head.parent) {
-            if (head.block.header.number <= self.txn_head) break;
-            if (head.block.header.number == number) return std.mem.readInt(u256, &head.block.header.hash(), .big);
-            if (head.block.header.number < number) break;
+            if (head.post.header.number <= self.txn_head) break;
+            if (head.post.header.number == number) return std.mem.readInt(u256, &head.post.header.hash(), .big);
+            if (head.post.header.number < number) break;
         }
         return null;
     }
@@ -140,8 +140,8 @@ pub const AccountTrieResolver = struct {
         const self: *AccountTrieResolver = @ptrCast(@alignCast(ptr));
         var it = self.view.head;
         while (it) |head| : (it = head.parent) {
-            if (head.block.header.number <= self.view.txn_head) break;
-            if (head.block.account_collector.hash_map.?.get(node_hash)) |encoded| return .{ .rlp = encoded };
+            if (head.post.header.number <= self.view.txn_head) break;
+            if (head.post.account_collector.hash_map.?.get(node_hash)) |encoded| return .{ .rlp = encoded };
         }
         const db = self.db.resolver();
         return db.resolveFn(db.ptr, allocator, path, node_hash);
@@ -169,8 +169,8 @@ pub const StorageTrieResolver = struct {
         const self: *StorageTrieResolver = @ptrCast(@alignCast(ptr));
         var it = self.view.head;
         while (it) |head| : (it = head.parent) {
-            if (head.block.header.number <= self.view.txn_head) break;
-            const entry = head.block.state_diff.accounts.getPtr(self.addr) orelse continue;
+            if (head.post.header.number <= self.view.txn_head) break;
+            const entry = head.post.state_diff.accounts.getPtr(self.addr) orelse continue;
             const collector = entry.storage_trie_collector orelse continue;
             if (collector.hash_map.?.get(node_hash)) |encoded| return .{ .rlp = encoded };
         }

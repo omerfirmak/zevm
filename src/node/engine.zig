@@ -21,22 +21,24 @@ pub const Engine = struct {
 
     const Epoch = struct {
         arena: std.heap.ArenaAllocator,
-        heads: std.AutoHashMapUnmanaged([32]u8, *Head),
+        blocks: std.AutoHashMapUnmanaged([32]u8, *Block),
+        head: ?*Block,
 
         pub fn init(allocator: std.mem.Allocator) Epoch {
-            return .{ .arena = .init(allocator), .heads = .empty };
+            return .{ .arena = .init(allocator), .blocks = .empty, .head = null };
         }
 
         pub fn reset(self: *Epoch) void {
             const arena_retain_limit = (1 << 25) - 64; // 32MiB
             self.arena.reset(.{ .retain_with_limit = arena_retain_limit });
-            self.heads = .empty;
+            self.blocks = .empty;
+            self.head = null;
         }
     };
 
-    pub const Head = struct {
-        block: validator.ValidatedBlock,
-        parent: ?*const Head,
+    pub const Block = struct {
+        post: validator.ValidatedBlock,
+        parent: ?*const Block,
     };
 
     cfg: *const Config,
@@ -76,9 +78,7 @@ pub const Engine = struct {
         execution_requests: []const []const u8,
     ) !PayloadStatus {
         self.lock.lockUncancelable(self.io);
-        const known = for (self.progress) |*node| {
-            if (node.heads.contains(payload.block_hash)) break true;
-        } else false;
+        const known = self.findHead(payload.block_hash) != null;
         self.lock.unlock(self.io);
         if (known) return .valid(payload.block_hash);
 
@@ -92,7 +92,7 @@ pub const Engine = struct {
         }
 
         const parent_header = if (view.head) |h|
-            h.block.header
+            h.post.header
         else
             try self.eth_db.readHeader(view.txn_head) orelse return error.MissingHeader;
 
@@ -113,9 +113,9 @@ pub const Engine = struct {
             else => .invalid(err),
         };
 
-        const head = try epoch_arena.create(Head);
+        const head = try epoch_arena.create(Block);
         head.* = .{
-            .block = validator.Validator.init(self.allocator, self.eth_db).validate(
+            .post = validator.Validator.init(self.allocator, self.eth_db).validate(
                 self.io,
                 epoch_arena,
                 block,
@@ -127,7 +127,7 @@ pub const Engine = struct {
 
         self.lock.lockUncancelable(self.io);
         defer self.lock.unlock(self.io);
-        try self.progress[epoch_index].heads.put(epoch_arena, payload.block_hash, head);
+        try self.progress[epoch_index].blocks.put(epoch_arena, payload.block_hash, head);
 
         return .valid(payload.block_hash);
     }
@@ -136,12 +136,14 @@ pub const Engine = struct {
         self: *Self,
         state: ForkchoiceState,
     ) !PayloadStatus {
-        self.lock.lockUncancelable(self.io);
-        const known = for (self.progress) |*node| {
-            if (node.heads.contains(state.head_block_hash)) break true;
-        } else false;
-        self.lock.unlock(self.io);
-        if (known) return .valid(state.head_block_hash);
+        {
+            self.lock.lockUncancelable(self.io);
+            defer self.lock.unlock(self.io);
+            if (self.findHead(state.head_block_hash)) |head| {
+                head.epoch.head = head.block;
+                return .valid(state.head_block_hash);
+            }
+        }
 
         const txn = try self.eth_db.kv_store.transaction_ro();
         defer txn.abort() catch {};
@@ -152,9 +154,7 @@ pub const Engine = struct {
 
     pub fn openView(self: *Self, hash: [32]u8) !View {
         self.lock.lockUncancelable(self.io);
-        const head: ?*const Head = for (self.progress) |*node| {
-            if (node.heads.get(hash)) |head| break head;
-        } else null;
+        const head = self.findHead(hash);
         const generation = self.generation.load(.monotonic);
         self.lock.unlock(self.io);
 
@@ -165,20 +165,26 @@ pub const Engine = struct {
             .forkchoice = self,
             .generation = generation,
             .txn_head = state_head.number,
-            .head = head,
+            .head = if (head) |h| h.block else null,
             .eth_db = self.eth_db,
             .txn = txn,
         };
 
         try v.enter();
-        var it = head;
+        var it: ?*const Block = if (head) |h| h.block else null;
         const connected = while (it) |h| : (it = h.parent) {
-            if (h.block.header.number == state_head.number + 1) break std.mem.eql(u8, &h.block.header.parent_hash, &state_head.hash);
-            if (h.block.header.number <= state_head.number) break std.mem.eql(u8, &hash, &state_head.hash);
+            if (h.post.header.number == state_head.number + 1) break std.mem.eql(u8, &h.post.header.parent_hash, &state_head.hash);
+            if (h.post.header.number <= state_head.number) break std.mem.eql(u8, &hash, &state_head.hash);
         } else std.mem.eql(u8, &hash, &state_head.hash);
         v.exit();
 
         return if (!connected) error.UnknownBlock else v;
+    }
+
+    pub fn findHead(self: *Self, hash: [32]u8) ?struct { block: *Block, epoch: *Epoch } {
+        return for (self.progress) |*node| {
+            if (node.blocks.get(hash)) |head| break .{ .block = head, .epoch = node };
+        } else null;
     }
 };
 
