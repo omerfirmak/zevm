@@ -25,17 +25,15 @@ pub const Engine = struct {
     const Bucket = struct {
         arena: std.heap.ArenaAllocator,
         blocks: std.AutoHashMapUnmanaged([32]u8, *Block),
-        head: ?*Block,
 
         pub fn init(allocator: std.mem.Allocator) Bucket {
-            return .{ .arena = .init(allocator), .blocks = .empty, .head = null };
+            return .{ .arena = .init(allocator), .blocks = .empty };
         }
 
         pub fn reset(self: *Bucket) void {
             const arena_retain_limit = (1 << 25) - 64; // 32MiB
             _ = self.arena.reset(.{ .retain_with_limit = arena_retain_limit });
             self.blocks = .empty;
-            self.head = null;
         }
     };
 
@@ -56,6 +54,7 @@ pub const Engine = struct {
     downloader: *Downloader,
 
     lock: std.Io.Mutex,
+    head: [32]u8,
     latest_new_payload: struct { hash: [32]u8, number: u64 }, // todo: get rid of
     generation: std.atomic.Value(u64),
     readers: []std.atomic.Value(u64),
@@ -77,6 +76,7 @@ pub const Engine = struct {
             .downloader = downloader,
 
             .lock = .init,
+            .head = @splat(0),
             .latest_new_payload = .{ .hash = @splat(0), .number = 0 },
             .generation = .init(2),
             .readers = readers,
@@ -184,9 +184,9 @@ pub const Engine = struct {
     ) !PayloadStatus {
         self.lock.lockUncancelable(self.io);
         if (self.findHead(state.head_block_hash)) |head| {
-            head.bucket.head = head.block;
+            self.head = state.head_block_hash;
             self.lock.unlock(self.io);
-            log.info("fcu head {} 0x{x}", .{ head.block.post.header.number, &state.head_block_hash });
+            log.info("fcu head {} 0x{x}", .{ head.post.header.number, &state.head_block_hash });
             return .valid(state.head_block_hash);
         }
         const latest_newpayload = self.latest_new_payload;
@@ -224,7 +224,7 @@ pub const Engine = struct {
             .generation = generation,
             .txn_head = state_head.number,
             .head = if (head) |h|
-                if (h.block.post.header.number > state_head.number) h.block else null
+                if (h.post.header.number > state_head.number) h else null
             else
                 null,
             .eth_db = self.eth_db,
@@ -232,7 +232,7 @@ pub const Engine = struct {
         };
 
         try v.enter();
-        var it: ?*const Block = if (head) |h| h.block else null;
+        var it: ?*const Block = head;
         const connected = while (it) |h| : (it = h.parent) {
             if (h.post.header.number == state_head.number + 1) break std.mem.eql(u8, &h.post.header.parent_hash, &state_head.hash);
             if (h.post.header.number <= state_head.number) break std.mem.eql(u8, &hash, &state_head.hash);
@@ -246,9 +246,9 @@ pub const Engine = struct {
         return block_number / bucket_blocks;
     }
 
-    pub fn findHead(self: *Self, hash: [32]u8) ?struct { block: *Block, bucket: *Bucket } {
+    pub fn findHead(self: *Self, hash: [32]u8) ?*Block {
         return for (self.progress) |*node| {
-            if (node.blocks.get(hash)) |head| break .{ .block = head, .bucket = node };
+            if (node.blocks.get(hash)) |head| break head;
         } else null;
     }
 
@@ -269,10 +269,10 @@ pub const Engine = struct {
         }
         self.persistance.last_persisted_bucket = number;
         // persistBucket must not take the lock, it may run inline here
-        self.persistance.task = self.io.async(Engine.persistBucket, .{ self, number });
+        self.persistance.task = self.io.async(Engine.persistBucket, .{ self, number, self.findHead(self.head) });
     }
 
-    pub fn persistBucket(self: *Self, number: u64) anyerror!void {
+    pub fn persistBucket(self: *Self, number: u64, head: ?*const Block) anyerror!void {
         const txn = try self.eth_db.kv_store.transaction_rw();
         errdefer txn.abort() catch {};
 
@@ -284,10 +284,11 @@ pub const Engine = struct {
         var blocks: [bucket_blocks]*const validator.ValidatedBlock = @splat(undefined);
         var blocks_start_index: usize = blocks.len;
 
-        var it: ?*const Block = self.progress[number % self.progress.len].head;
+        var it: ?*const Block = head;
         while (it) |block| : (it = block.parent) {
             const block_number = block.post.header.number;
-            if (bucket(block_number) != number) break;
+            if (bucket(block_number) > number) continue;
+            if (bucket(block_number) < number) break;
 
             blocks_start_index -= 1;
             blocks[blocks_start_index] = &block.post;
