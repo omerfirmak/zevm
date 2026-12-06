@@ -330,8 +330,7 @@ pub const Engine = struct {
             .hash = headers[headers.len - 1].hash(),
         });
         try txn.commit();
-        log.info("persisted bucket {}: blocks {}..{}", .{
-            number,
+        log.info("persisted blocks {}..{}", .{
             headers[blocks_start_index].number,
             headers[headers.len - 1].number,
         });
