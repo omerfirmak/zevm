@@ -549,7 +549,13 @@ pub fn build(b: *std.Build) void {
     linkDeps(main_exe.root_module, deps, .native);
     main_exe.root_module.addImport("clap", clap_dep.module("clap"));
     main_exe.root_module.addImport("metrics", metrics_dep.module("metrics"));
-    main_exe.root_module.addOptions("build_options", native_opts);
+    const main_opts = b.addOptions();
+    main_opts.addOption(State, "state", .external);
+    main_opts.addOption(Platform, "platform", .native);
+    main_exe.root_module.addOptions("build_options", main_opts);
+    const main_cs_mod = b.createModule(.{ .root_source_file = b.path("test/node_committed_state.zig"), .target = target, .optimize = optimize });
+    main_cs_mod.addImport("zevm", main_exe.root_module);
+    main_exe.root_module.addImport("committed_state", main_cs_mod);
     const main_step = b.step("zevm", "");
     const main_install = b.addInstallArtifact(main_exe, .{});
     main_step.dependOn(&main_install.step);

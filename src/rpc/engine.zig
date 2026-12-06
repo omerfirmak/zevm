@@ -3,8 +3,6 @@
 
 const std = @import("std");
 const RpcServer = @import("jsonrpc.zig").Server;
-const EthDb = @import("../db/eth.zig").Eth;
-const Downloader = @import("../node/downloader.zig").Downloader;
 const backend = @import("../node/engine.zig");
 const types = @import("../types.zig");
 pub const hex = @import("hex.zig");
@@ -12,20 +10,93 @@ pub const hex = @import("hex.zig");
 pub const Engine = struct {
     const Self = @This();
 
-    eth_db: *EthDb,
-    downloader: *Downloader,
+    engine: *backend.Engine,
 
-    pub fn init(eth_db: *EthDb, downloader: *Downloader) Self {
-        return .{ .eth_db = eth_db, .downloader = downloader };
+    pub fn init(engine: *backend.Engine) Self {
+        return .{ .engine = engine };
     }
 
     pub fn register(self: *Self, allocator: std.mem.Allocator, server: *RpcServer) !void {
         try server.register(allocator, "engine_exchangeCapabilities", @ptrCast(self), Engine.exchangeCapabilities);
+        try server.register(allocator, "engine_newPayloadV5", @ptrCast(self), Engine.newPayloadV5);
+        try server.register(allocator, "engine_forkchoiceUpdatedV4", @ptrCast(self), Engine.forkchoiceUpdatedV4);
     }
 
-    pub fn exchangeCapabilities(_: *Self, _: std.Io, _: std.mem.Allocator) ![]const []const u8 {
-        return &[_][]const u8{};
+    pub fn exchangeCapabilities(_: *Self, _: std.Io, _: std.mem.Allocator, _: []const []const u8) ![]const []const u8 {
+        return &.{ "engine_newPayloadV5", "engine_forkchoiceUpdatedV4" };
     }
+
+    pub fn newPayloadV5(
+        self: *Self,
+        _: std.Io,
+        allocator: std.mem.Allocator,
+        payload: ExecutionPayload,
+        versioned_hashes: []const hex.Data(32),
+        parent_beacon_block_root: hex.Data(32),
+        execution_requests: []const hex.Bytes,
+    ) !PayloadStatusV1 {
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+
+        const hashes = try arena.allocator().alloc([32]u8, versioned_hashes.len);
+        for (versioned_hashes, hashes) |src, *dst| dst.* = src.bytes;
+        const requests = try arena.allocator().alloc([]const u8, execution_requests.len);
+        for (execution_requests, requests) |src, *dst| dst.* = src.bytes;
+
+        const status = try self.engine.newPayload(
+            &try payload.toExecutionPayload(arena.allocator()),
+            hashes,
+            parent_beacon_block_root.bytes,
+            requests,
+        );
+        return .from(status);
+    }
+
+    pub fn forkchoiceUpdatedV4(
+        self: *Self,
+        _: std.Io,
+        _: std.mem.Allocator,
+        state: ForkchoiceStateV1,
+        _: ?std.json.Value,
+        _: ?hex.Data(16),
+    ) !ForkchoiceUpdatedResponse {
+        const status = try self.engine.forkchoiceUpdated(.{
+            .head_block_hash = state.headBlockHash.bytes,
+            .safe_block_hash = state.safeBlockHash.bytes,
+            .finalized_block_hash = state.finalizedBlockHash.bytes,
+        });
+        return .{ .payloadStatus = .from(status), .payloadId = null };
+    }
+};
+
+pub const PayloadStatusV1 = struct {
+    status: []const u8,
+    latestValidHash: ?hex.Data(32),
+    validationError: ?[]const u8,
+
+    fn from(status: backend.PayloadStatus) PayloadStatusV1 {
+        return .{
+            .status = switch (status.status) {
+                .valid => "VALID",
+                .invalid => "INVALID",
+                .syncing => "SYNCING",
+                .accepted => "ACCEPTED",
+            },
+            .latestValidHash = if (status.latest_valid_hash) |h| .{ .bytes = h } else null,
+            .validationError = if (status.validation_error) |e| @errorName(e) else null,
+        };
+    }
+};
+
+pub const ForkchoiceStateV1 = struct {
+    headBlockHash: hex.Data(32),
+    safeBlockHash: hex.Data(32),
+    finalizedBlockHash: hex.Data(32),
+};
+
+pub const ForkchoiceUpdatedResponse = struct {
+    payloadStatus: PayloadStatusV1,
+    payloadId: ?hex.Data(8),
 };
 
 pub const WithdrawalV1 = struct {

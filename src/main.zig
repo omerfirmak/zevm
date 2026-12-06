@@ -11,6 +11,8 @@ const snap = @import("devp2p/snap.zig");
 const kv = @import("db/kv.zig");
 const enr = @import("devp2p/enr.zig");
 const bootnodes = @import("devp2p/bootnodes.zig");
+pub const node_view = @import("node/view.zig"); // for the committed_state module
+
 const EthDb = @import("db/eth.zig").Eth;
 const Dialer = @import("devp2p/dialer.zig").Dialer;
 const SlabAllocator = @import("devp2p/allocator.zig").SlabAllocator;
@@ -21,6 +23,7 @@ const Downloader = @import("node/downloader.zig").Downloader;
 const FileStorage = @import("db/file.zig").Storage;
 const EthApi = @import("rpc/eth.zig").Eth;
 const EngineApi = @import("rpc/engine.zig").Engine;
+const Engine = @import("node/engine.zig").Engine;
 const RpcServer = @import("rpc/jsonrpc.zig").Server;
 const RpcHttpServer = @import("rpc/http.zig").HttpServer;
 const jwt = @import("rpc/jwt.zig");
@@ -247,7 +250,9 @@ fn runNode(init: std.process.Init, opts: Options) !void {
     const jwt_secret = try jwt.loadOrCreateSecret(init.io, datadir, opts.authrpc_jwtsecret);
     var authrpc_server: RpcServer = .{};
     try eth_api.register(init.arena.allocator(), &authrpc_server);
-    var engine_api: EngineApi = .init(&eth_db, &downloader);
+    var engine: Engine = try .init(init.io, slabs.allocator(), &opts.config, &eth_db, &downloader);
+    defer engine.deinit();
+    var engine_api: EngineApi = .init(&engine);
     try engine_api.register(init.arena.allocator(), &authrpc_server);
 
     var authrpc_http = (try RpcHttpServer.init(init.io, slabs.allocator(), &authrpc_server, opts.authrpc_addr))
