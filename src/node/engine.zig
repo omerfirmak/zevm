@@ -13,7 +13,9 @@ const Config = @import("config.zig").Config;
 const EthDb = @import("../db/eth.zig").Eth;
 const List = @import("../free_list.zig").List;
 const View = @import("view.zig").View;
+const Downloader = @import("downloader.zig").Downloader;
 
+const log = std.log.scoped(.engine);
 const epoch_blocks = 32;
 const persistance_lag_epochs = 2;
 
@@ -51,14 +53,16 @@ pub const Engine = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
     eth_db: *EthDb,
+    downloader: *Downloader,
 
     lock: std.Io.Mutex,
+    latest_new_payload: struct { hash: [32]u8, number: u64 }, // todo: get rid of
     generation: std.atomic.Value(u64),
     readers: []std.atomic.Value(u64),
     progress: []Epoch,
     persistance: Persistance,
 
-    pub fn init(io: std.Io, allocator: std.mem.Allocator, cfg: *const Config, eth_db: *EthDb) !Self {
+    pub fn init(io: std.Io, allocator: std.mem.Allocator, cfg: *const Config, eth_db: *EthDb, downloader: *Downloader) !Self {
         const readers = try allocator.alloc(std.atomic.Value(u64), 3);
         @memset(readers, .init(0));
         // filling, reorg window, being persisted, persisted but still readable
@@ -70,8 +74,10 @@ pub const Engine = struct {
             .allocator = allocator,
             .eth_db = eth_db,
             .cfg = cfg,
+            .downloader = downloader,
 
             .lock = .init,
+            .latest_new_payload = .{ .hash = @splat(0), .number = 0 },
             .generation = .init(2),
             .readers = readers,
             .progress = progress,
@@ -94,13 +100,17 @@ pub const Engine = struct {
         execution_requests: []const []const u8,
     ) !PayloadStatus {
         self.lock.lockUncancelable(self.io);
+        self.latest_new_payload = .{ .hash = payload.block_hash, .number = payload.block_number };
         const known = self.findHead(payload.block_hash) != null;
         self.lock.unlock(self.io);
         if (known) return .valid(payload.block_hash);
 
         var view = self.openView(
             payload.parent_hash,
-        ) catch |err| return if (err == error.UnknownBlock) PayloadStatus.syncing else err;
+        ) catch |err| return switch (err) {
+            error.UnknownBlock, error.MissingStateHead => .syncing,
+            else => err,
+        };
         try view.enter();
         defer {
             view.exit();
@@ -110,7 +120,7 @@ pub const Engine = struct {
         const parent_header = if (view.head) |h|
             h.post.header
         else
-            try self.eth_db.readHeader(view.txn_head) orelse return error.MissingHeader;
+            try self.eth_db.readHeader(view.txn_head) orelse return .syncing;
 
         const epoch_number, const new_epoch = payload.epoch();
         if (new_epoch and epoch_number >= persistance_lag_epochs)
@@ -154,20 +164,31 @@ pub const Engine = struct {
         self: *Self,
         state: ForkchoiceState,
     ) !PayloadStatus {
-        {
-            self.lock.lockUncancelable(self.io);
-            defer self.lock.unlock(self.io);
-            if (self.findHead(state.head_block_hash)) |head| {
-                head.epoch.head = head.block;
-                return .valid(state.head_block_hash);
-            }
+        self.lock.lockUncancelable(self.io);
+        if (self.findHead(state.head_block_hash)) |head| {
+            head.epoch.head = head.block;
+            self.lock.unlock(self.io);
+            return .valid(state.head_block_hash);
         }
+        const latest_newpayload = self.latest_new_payload;
+        self.lock.unlock(self.io);
 
         const txn = try self.eth_db.kv_store.transaction_ro();
         defer txn.abort() catch {};
-        const state_head = try self.eth_db.readStateHead(txn) orelse return error.MissingStateHead;
-        if (!std.mem.eql(u8, &state_head.hash, &state.head_block_hash)) return .syncing;
-        return .valid(state.head_block_hash);
+
+        var need_catchup: bool = false;
+
+        if (try self.eth_db.readStateHead(txn)) |state_head| {
+            need_catchup = !std.mem.eql(u8, &state_head.hash, &state.head_block_hash);
+        } else {
+            need_catchup = true;
+        }
+        if (need_catchup) {
+            if (std.meta.eql(latest_newpayload.hash, state.head_block_hash))
+                _ = self.downloader.setTarget(latest_newpayload.number, latest_newpayload.hash) catch |e|
+                    std.log.warn("failed to update the sync target: {}", .{e});
+            return .syncing;
+        } else return .valid(state.head_block_hash);
     }
 
     pub fn openView(self: *Self, hash: [32]u8) !View {

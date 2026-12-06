@@ -17,6 +17,11 @@ pub const bal = @import("processor/bal.zig");
 pub const engine = @import("node/engine.zig");
 pub const node_view = @import("node/view.zig");
 pub const node_config = @import("node/config.zig");
+pub const Downloader = @import("node/downloader.zig").Downloader;
+pub const devp2p = struct {
+    pub const eth = @import("devp2p/eth.zig");
+    pub const snap = @import("devp2p/snap.zig");
+};
 pub const engine_rpc = @import("rpc/engine.zig");
 
 pub const types = @import("types.zig");

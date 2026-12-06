@@ -214,6 +214,7 @@ pub const Downloader = struct {
     fn handleTick(self: *Self) !void {
         self.updateMetrics();
         self.logProgress();
+        try self.startSync();
         if (self.header != null) {
             try self.advanceHeaderDownload();
         }
@@ -236,7 +237,6 @@ pub const Downloader = struct {
         var matched: ?*Request(eth.Message) = null;
         switch (received.msg) {
             .status => |status| {
-                try self.updateTarget(status.latest_block, status.latest_block_hash);
                 self.peer_ranges[peer.peer_index] = .{ .id = peer, .range = .{
                     .earliest_block = status.earliest_block,
                     .latest_block = status.latest_block,
@@ -244,7 +244,6 @@ pub const Downloader = struct {
                 } };
             },
             .block_range_update => |update| {
-                try self.updateTarget(update.latest_block, update.latest_block_hash);
                 self.peer_ranges[peer.peer_index] = .{ .id = peer, .range = update };
             },
             .block_headers => |headers| matched = self.matchRequest(eth.Message, self.eth_provider, &self.inflight_eth_requests, peer, headers.request_id, .get_block_headers),
@@ -594,30 +593,36 @@ pub const Downloader = struct {
         return self.sync_target;
     }
 
-    fn updateTarget(self: *Self, number: u64, hash: [32]u8) !void {
+    pub fn setTarget(self: *Self, number: u64, hash: [32]u8) !bool {
         const head = try self.eth_db.head();
-        if (head.number >= number) return;
+        if (head.number >= number) return false;
 
-        {
-            self.sync_target_mutex.lockUncancelable(self.io);
-            defer self.sync_target_mutex.unlock(self.io);
+        self.sync_target_mutex.lockUncancelable(self.io);
+        defer self.sync_target_mutex.unlock(self.io);
 
-            if (self.sync_target.paused) return;
-            if (self.sync_target.number >= number) return;
-            if (self.sync_target.number <= head.number) self.progress.headers = 0;
+        if (self.sync_target.paused) return false;
+        if (self.sync_target.number >= number) return false;
 
-            self.sync_target = .{
-                .hash = hash,
-                .number = number,
-                .cutoff_number = head.number,
-                .cutoff_hash = head.hash,
+        self.sync_target = .{
+            .hash = hash,
+            .number = number,
+            .cutoff_number = head.number,
+            .cutoff_hash = head.hash,
+        };
+        return true;
+    }
+
+    fn startSync(self: *Self) !void {
+        const head = try self.eth_db.head();
+        if (self.syncTarget().number <= head.number) return;
+
+        if (self.header == null) {
+            self.progress.headers = 0;
+            self.header = .{
+                .requested_header_head = 0,
+                .requested_header_tail = std.math.maxInt(u64),
             };
         }
-
-        if (self.header == null) self.header = .{
-            .requested_header_head = 0,
-            .requested_header_tail = std.math.maxInt(u64),
-        };
         if (self.state == null) {
             if (head.number == 0) {
                 self.state = .{ .pivot = try self.eth_db.readHeader(0) orelse unreachable };

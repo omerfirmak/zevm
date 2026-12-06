@@ -186,7 +186,12 @@ fn runEngineTest(io: std.Io, gpa: std.mem.Allocator, test_case: *const EngineTes
     const fork = std.meta.stringToEnum(zevm.Fork, test_case.network) orelse return error.UnknownNetwork;
     cfg.fork_schedule.inner[@backingInt(fork)] = 0;
 
-    var eng: engine.Engine = try .init(io, arena.allocator(), &cfg, &eth_db);
+    // dummy downloader, its main loop never runs
+    var ethproto = try zevm.devp2p.eth.Provider.init(arena.allocator());
+    var snapproto = try zevm.devp2p.snap.Provider.init(arena.allocator());
+    var downloader = try zevm.Downloader.init(io, arena.allocator(), &eth_db, &ethproto, &snapproto);
+
+    var eng: engine.Engine = try .init(io, arena.allocator(), &cfg, &eth_db, &downloader);
     defer eng.deinit();
 
     // Initial forkchoice update to genesis to establish the chain head.
