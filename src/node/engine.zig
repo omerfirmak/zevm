@@ -256,10 +256,8 @@ pub const Engine = struct {
         }
         self.persistance.last_persisted_epoch = number;
 
-        if (self.persistance.task) |task| {
-            var previous = task;
-            self.persistance.task = null;
-            try previous.await(self.io);
+        if (self.persistance.task) |*task| {
+            try task.await(self.io);
 
             const generation = self.generation.fetchAdd(1, .acq_rel) + 1;
             const draining = &self.readers[(generation - 2) % self.readers.len];
