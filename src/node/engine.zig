@@ -125,8 +125,8 @@ pub const Engine = struct {
         else
             try self.eth_db.readHeader(view.txn_head) orelse return .syncing;
 
-        const epoch_number, const new_epoch = payload.epoch();
-        if (new_epoch and epoch_number >= persistance_lag_epochs)
+        const epoch_number = payload.epoch();
+        if (epoch_number >= persistance_lag_epochs)
             try self.startPersistance(epoch_number - persistance_lag_epochs);
 
         const epoch_index = epoch_number % self.progress.len;
@@ -495,8 +495,8 @@ pub const ExecutionPayload = struct {
         return block;
     }
 
-    pub fn epoch(self: *const ExecutionPayload) struct { u64, bool } {
-        return .{ self.slot_number / epoch_blocks, self.slot_number % epoch_blocks == 0 };
+    pub fn epoch(self: *const ExecutionPayload) u64 {
+        return self.slot_number / epoch_blocks;
     }
 };
 
