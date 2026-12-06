@@ -107,9 +107,12 @@ pub const Engine = struct {
 
         var view = self.openView(
             payload.parent_hash,
-        ) catch |err| return switch (err) {
-            error.UnknownBlock, error.MissingStateHead => .syncing,
-            else => err,
+        ) catch |err| switch (err) {
+            error.UnknownBlock, error.MissingStateHead => {
+                log.debug("block {} 0x{x}: parent unknown, syncing", .{ payload.block_number, &payload.block_hash });
+                return .syncing;
+            },
+            else => return err,
         };
         try view.enter();
         defer {
@@ -135,10 +138,13 @@ pub const Engine = struct {
             parent_beacon_block_root,
             execution_requests,
             self.cfg.chain_id,
-        ) catch |err| return switch (err) {
-            error.OutOfMemory => err,
-            error.InvalidExecutionRequests => error.InvalidParams,
-            else => .invalid(err),
+        ) catch |err| switch (err) {
+            error.OutOfMemory => return err,
+            error.InvalidExecutionRequests => return error.InvalidParams,
+            else => {
+                log.warn("invalid block {} 0x{x}: {t}", .{ payload.block_number, &payload.block_hash, err });
+                return .invalid(err);
+            },
         };
 
         const head = try epoch_arena.create(Block);
@@ -149,14 +155,26 @@ pub const Engine = struct {
                 block,
                 &parent_header,
                 &view,
-            ) catch |err| return if (err == error.OutOfMemory) err else .invalid(err),
+            ) catch |err| {
+                if (err == error.OutOfMemory) return err;
+                log.warn("invalid block {} 0x{x}: {t}", .{ payload.block_number, &payload.block_hash, err });
+                return .invalid(err);
+            },
             .parent = view.head,
         };
 
-        self.lock.lockUncancelable(self.io);
-        defer self.lock.unlock(self.io);
-        try self.progress[epoch_index].blocks.put(epoch_arena, payload.block_hash, head);
+        {
+            self.lock.lockUncancelable(self.io);
+            defer self.lock.unlock(self.io);
+            try self.progress[epoch_index].blocks.put(epoch_arena, payload.block_hash, head);
+        }
 
+        log.info("block {} 0x{x}, txs {}, gas {}", .{
+            payload.block_number,
+            &payload.block_hash,
+            payload.transactions.len,
+            payload.gas_used,
+        });
         return .valid(payload.block_hash);
     }
 
@@ -168,6 +186,7 @@ pub const Engine = struct {
         if (self.findHead(state.head_block_hash)) |head| {
             head.epoch.head = head.block;
             self.lock.unlock(self.io);
+            log.info("fcu head {} 0x{x}", .{ head.block.post.header.number, &state.head_block_hash });
             return .valid(state.head_block_hash);
         }
         const latest_newpayload = self.latest_new_payload;
@@ -277,6 +296,7 @@ pub const Engine = struct {
             if (slot_number % epoch_blocks == 0) break;
         }
         if (blocks_start_index == blocks.len) {
+            log.warn("epoch {}: no blocks to persist", .{number});
             return txn.abort() catch {};
         }
 
@@ -311,6 +331,11 @@ pub const Engine = struct {
             .hash = headers[headers.len - 1].hash(),
         });
         try txn.commit();
+        log.info("persisted epoch {}: blocks {}..{}", .{
+            number,
+            headers[blocks_start_index].number,
+            headers[headers.len - 1].number,
+        });
     }
 };
 
