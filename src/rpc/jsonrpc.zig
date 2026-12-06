@@ -106,14 +106,8 @@ const Handler = struct {
                 // Keep them alive until the result has been serialized too.
                 var args_arena = std.heap.ArenaAllocator.init(allocator);
                 defer args_arena.deinit();
-                if (args.len > 3) {
-                    const JsonArgs = ExtractSubTuple(FullArgs, 3);
-                    const parsed = std.json.parseFromSliceLeaky(JsonArgs, args_arena.allocator(), args_json.raw, .{}) catch |err|
-                        return if (err == error.OutOfMemory) err else Server.Errors.InvalidParams;
-                    inline for (3..args.len) |index| {
-                        args[index] = parsed[index - 3];
-                    }
-                }
+                if (args.len > 3) parseParams(FullArgs, &args, args_arena.allocator(), args_json.raw) catch |err|
+                    return if (err == error.OutOfMemory) err else Server.Errors.InvalidParams;
 
                 const result = try @call(.auto, impl, args);
                 const Result = @TypeOf(result);
@@ -203,8 +197,18 @@ pub const RawJson = struct {
     }
 };
 
-fn ExtractSubTuple(comptime FullTuple: type, comptime start_idx: usize) type {
-    return @Tuple(@typeInfo(FullTuple).@"struct".field_types[start_idx..]);
+// Parses the params array into args[3..], omitted trailing params are null if optional.
+fn parseParams(comptime Args: type, args: *Args, allocator: std.mem.Allocator, json: []const u8) !void {
+    var scanner = std.json.Scanner.initCompleteInput(allocator, json);
+    const options: std.json.ParseOptions = .{ .max_value_len = json.len, .allocate = .alloc_if_needed };
+    if (try scanner.next() != .array_begin) return error.UnexpectedToken;
+    inline for (3..args.len) |index| {
+        const T = @TypeOf(args[index]);
+        if (try scanner.peekNextTokenType() == .array_end) {
+            if (comptime @typeInfo(T) == .optional) args[index] = null else return error.MissingField;
+        } else args[index] = try std.json.innerParse(T, allocator, &scanner, options);
+    }
+    if (try scanner.next() != .array_end) return error.UnexpectedToken;
 }
 
 test "server" {
