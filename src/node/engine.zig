@@ -254,7 +254,6 @@ pub const Engine = struct {
         if (self.persistance.last_persisted_epoch) |last| {
             if (last >= number) return;
         }
-        self.persistance.last_persisted_epoch = number;
 
         if (self.persistance.task) |*task| {
             try task.await(self.io);
@@ -264,6 +263,7 @@ pub const Engine = struct {
             while (draining.load(.acquire) != 0) std.atomic.spinLoopHint();
             if (number >= 2) self.progress[(number - 2) % self.progress.len].reset();
         }
+        self.persistance.last_persisted_epoch = number;
         // persistEpoch must not take the lock, it may run inline here
         self.persistance.task = self.io.async(Engine.persistEpoch, .{ self, number });
     }
