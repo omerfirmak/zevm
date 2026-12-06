@@ -296,7 +296,6 @@ pub const Engine = struct {
             if (block_number % bucket_blocks == 0) break;
         }
         if (blocks_start_index == blocks.len) {
-            log.warn("bucket {}: no blocks to persist", .{number});
             return txn.abort() catch {};
         }
 
