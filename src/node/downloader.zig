@@ -22,6 +22,7 @@ const header_persist_chunk = 1024;
 const batch_storage_code_req_size = 256;
 const min_split_range = std.math.maxInt(u256) / (1 << 16);
 const progress_log_interval: std.Io.Duration = .fromSeconds(8);
+const idle_progress_log_interval: std.Io.Duration = .fromSeconds(60);
 const arena_retain_limit = (32 << 20) - 64;
 const max_snap_flush_queue_bytes = 2048 << 20;
 const max_snap_flush_seconds = 0.5;
@@ -1951,8 +1952,10 @@ pub const Downloader = struct {
 
     fn logProgress(self: *Self) void {
         const now = std.Io.Clock.now(.real, self.io);
+        const idle = self.header == null and self.state == null and self.state_heal == null;
+        const interval = if (idle) idle_progress_log_interval else progress_log_interval;
         if (self.progress.last_log) |last| {
-            if (last.durationTo(now).nanoseconds < progress_log_interval.nanoseconds) return;
+            if (last.durationTo(now).nanoseconds < interval.nanoseconds) return;
         }
         self.progress.last_log = now;
 
