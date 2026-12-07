@@ -18,6 +18,7 @@ pub const AccountEntry = struct {
     pre_block: types.Account = undefined,
     // validator populated fields
     post_storage_root: ?[32]u8 = null,
+    post_code_hash: ?[32]u8 = null,
     storage_trie_collector: ?*NodeCollector = null,
 };
 

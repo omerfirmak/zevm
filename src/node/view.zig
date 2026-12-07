@@ -3,7 +3,6 @@
 
 const std = @import("std");
 const types = @import("../types.zig");
-const crypto = @import("../evm/crypto/hash.zig");
 const trie = @import("../trie/trie.zig");
 const trie_db = @import("../db/trie.zig");
 const kv = @import("../db/kv.zig");
@@ -87,7 +86,7 @@ pub const View = struct {
             var acc = entry.pre_block;
             if (diff.nonce) |nonce| acc.nonce = nonce;
             if (diff.balance) |balance| acc.balance = balance;
-            if (diff.code) |c| acc.code_hash = crypto.keccak256(c); // todo: avoid
+            if (entry.post_code_hash) |code_hash| acc.code_hash = code_hash;
             if (entry.post_storage_root) |storage_root| acc.storage_hash = storage_root;
             return acc;
         }
@@ -112,9 +111,8 @@ pub const View = struct {
         while (it.next()) |head| {
             var accounts = head.post.state_diff.accounts.valueIterator();
             while (accounts.next()) |entry| {
-                for (entry.changes.code_changes) |c| {
-                    if (std.mem.eql(u8, &crypto.keccak256(c.code), &hash)) return c.code; // todo avoid
-                }
+                const code_hash = entry.post_code_hash orelse continue;
+                if (std.mem.eql(u8, &code_hash, &hash)) return (try entry.changes.accountDiff()).code.?;
             }
         }
         return null;

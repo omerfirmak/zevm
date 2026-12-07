@@ -180,7 +180,11 @@ pub const Validator = struct {
 
             if (account_diff.balance) |balance| account.balance = balance;
             if (account_diff.nonce) |nonce| account.nonce = nonce;
-            if (account_diff.code) |code| std.crypto.hash.sha3.Keccak256.hash(code, &account.code_hash, .{});
+            if (account_diff.code) |code| {
+                std.crypto.hash.sha3.Keccak256.hash(code, &account.code_hash, .{});
+                const bal_entry = prepared_bal.map.getPtr(changes.addr).?;
+                bal_entry.post_code_hash = account.code_hash;
+            }
 
             if (slot_hashes.len > 0) {
                 const values = try scratch.alloc(u256, slot_hashes.len);
