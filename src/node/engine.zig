@@ -4,6 +4,7 @@
 const std = @import("std");
 const types = @import("../types.zig");
 const rlp = @import("rlp");
+const prom = @import("metrics");
 const processor = @import("../processor/processor.zig");
 const bal = @import("../processor/bal.zig");
 const crypto = @import("../evm/crypto/hash.zig");
@@ -60,6 +61,7 @@ pub const Engine = struct {
     readers: []std.atomic.Value(u64),
     progress: []Bucket,
     persistance: Persistance,
+    metrics: Metrics,
 
     pub fn init(io: std.Io, allocator: std.mem.Allocator, cfg: *const Config, eth_db: *EthDb, downloader: *Downloader) !Self {
         const readers = try allocator.alloc(std.atomic.Value(u64), 3);
@@ -67,6 +69,8 @@ pub const Engine = struct {
         // filling, reorg window, being persisted, persisted but still readable
         const progress = try allocator.alloc(Bucket, persistance_lag_buckets + 2);
         @memset(progress, .init(allocator));
+        var metrics: Metrics = try .init(allocator, io);
+        errdefer metrics.deinit();
 
         return .{
             .io = io,
@@ -82,6 +86,7 @@ pub const Engine = struct {
             .readers = readers,
             .progress = progress,
             .persistance = .{ .last_persisted_bucket = null, .task = null },
+            .metrics = metrics,
         };
     }
 
@@ -90,9 +95,29 @@ pub const Engine = struct {
         for (self.progress) |*b| b.arena.deinit();
         self.allocator.free(self.progress);
         self.allocator.free(self.readers);
+        self.metrics.deinit();
+    }
+
+    pub fn writeMetrics(self: *Self, writer: *std.Io.Writer) !void {
+        return prom.write(&self.metrics, writer);
     }
 
     pub fn newPayload(
+        self: *Self,
+        payload: *const ExecutionPayload,
+        versioned_hashes: []const [32]u8,
+        parent_beacon_block_root: [32]u8,
+        execution_requests: []const []const u8,
+    ) !PayloadStatus {
+        const start = std.Io.Timestamp.now(self.io, .awake);
+        const result = self.processPayload(payload, versioned_hashes, parent_beacon_block_root, execution_requests);
+        const status = if (result) |s| @tagName(s.status) else |_| "error";
+        self.metrics.new_payload_ns.observe(.{ .status = status }, @intCast(start.untilNow(self.io, .awake).toNanoseconds())) catch {};
+        self.metrics.latest_payload.set(payload.block_number);
+        return result;
+    }
+
+    fn processPayload(
         self: *Self,
         payload: *const ExecutionPayload,
         versioned_hashes: []const [32]u8,
@@ -168,6 +193,8 @@ pub const Engine = struct {
             defer self.lock.unlock(self.io);
             try self.progress[bucket_index].blocks.put(bucket_arena, payload.block_hash, head);
         }
+        self.metrics.gas_used.incrBy(payload.gas_used);
+        self.metrics.transactions.incrBy(payload.transactions.len);
 
         log.info("block {} 0x{x}, txs {}, gas {}", .{
             payload.block_number,
@@ -182,10 +209,21 @@ pub const Engine = struct {
         self: *Self,
         state: ForkchoiceState,
     ) !PayloadStatus {
+        const result = self.processForkchoice(state);
+        const status = if (result) |s| @tagName(s.status) else |_| "error";
+        self.metrics.forkchoice_updated.incr(.{ .status = status }) catch {};
+        return result;
+    }
+
+    fn processForkchoice(
+        self: *Self,
+        state: ForkchoiceState,
+    ) !PayloadStatus {
         self.lock.lockUncancelable(self.io);
         if (self.findHead(state.head_block_hash)) |head| {
             self.head = state.head_block_hash;
             self.lock.unlock(self.io);
+            self.metrics.head.set(head.post.header.number);
             log.info("fcu head {} 0x{x}", .{ head.post.header.number, &state.head_block_hash });
             return .valid(state.head_block_hash);
         }
@@ -260,6 +298,8 @@ pub const Engine = struct {
         }
 
         if (self.persistance.task) |*task| {
+            const wait_start = std.Io.Timestamp.now(self.io, .awake);
+            defer self.metrics.persist_wait_ns.incrBy(@intCast(wait_start.untilNow(self.io, .awake).toNanoseconds()));
             try task.await(self.io);
 
             const generation = self.generation.fetchAdd(1, .acq_rel) + 1;
@@ -273,6 +313,8 @@ pub const Engine = struct {
     }
 
     pub fn persistBucket(self: *Self, number: u64, head: ?*const Block) anyerror!void {
+        errdefer self.metrics.persist_failures.incr();
+        const start = std.Io.Timestamp.now(self.io, .awake);
         const txn = try self.eth_db.kv_store.transaction_rw();
         errdefer txn.abort() catch {};
 
@@ -330,12 +372,60 @@ pub const Engine = struct {
             .hash = headers[headers.len - 1].hash(),
         });
         try txn.commit();
+        self.metrics.persist_ns.observe(@intCast(start.untilNow(self.io, .awake).toNanoseconds()));
+        self.metrics.persisted_blocks.incrBy(headers.len - blocks_start_index);
+        self.metrics.persisted_head.set(headers[headers.len - 1].number);
         log.info("persisted blocks {}..{}", .{
             headers[blocks_start_index].number,
             headers[headers.len - 1].number,
         });
     }
 };
+
+const Metrics = struct {
+    const ms = std.time.ns_per_ms;
+    const duration_buckets: []const u64 = &.{ 5 * ms, 10 * ms, 25 * ms, 50 * ms, 100 * ms, 250 * ms, 500 * ms, 1000 * ms, 2500 * ms, 5000 * ms, 10000 * ms, 30000 * ms };
+    const StatusLabels = struct { status: []const u8 };
+
+    new_payload_ns: prom.HistogramVec(u64, StatusLabels, duration_buckets),
+    forkchoice_updated: prom.CounterVec(u64, StatusLabels),
+    latest_payload: prom.Gauge(u64),
+    head: prom.Gauge(u64),
+    gas_used: prom.Counter(u64),
+    transactions: prom.Counter(u64),
+    persist_ns: prom.Histogram(u64, duration_buckets),
+    persist_wait_ns: prom.Counter(u64),
+    persist_failures: prom.Counter(u64),
+    persisted_blocks: prom.Counter(u64),
+    persisted_head: prom.Gauge(u64),
+
+    fn init(allocator: std.mem.Allocator, io: std.Io) !Metrics {
+        const opts: prom.RegistryOpts = .{};
+        var new_payload_ns: @FieldType(Metrics, "new_payload_ns") = try .init(allocator, io, "engine_new_payload_nanoseconds", .{ .help = "engine_newPayload handling time, by returned status" }, opts);
+        errdefer new_payload_ns.deinit();
+        const forkchoice_updated: @FieldType(Metrics, "forkchoice_updated") = try .init(allocator, io, "engine_forkchoice_updated_total", .{ .help = "engine_forkchoiceUpdated calls, by returned status" }, opts);
+
+        return .{
+            .new_payload_ns = new_payload_ns,
+            .forkchoice_updated = forkchoice_updated,
+            .latest_payload = .init("engine_latest_payload", .{ .help = "Block number of the latest payload received" }, opts),
+            .head = .init("engine_head", .{ .help = "Block number of the latest forkchoice head the engine knows" }, opts),
+            .gas_used = .init("engine_gas_used_total", .{ .help = "Gas used by the validated payloads" }, opts),
+            .transactions = .init("engine_transactions_total", .{ .help = "Transactions in the validated payloads" }, opts),
+            .persist_ns = .init("engine_persist_nanoseconds", .{ .help = "Time spent persisting a bucket" }, opts),
+            .persist_wait_ns = .init("engine_persist_wait_nanoseconds_total", .{ .help = "Time newPayload spent waiting for the previous persistence" }, opts),
+            .persist_failures = .init("engine_persist_failures_total", .{ .help = "Failed bucket persistences" }, opts),
+            .persisted_blocks = .init("engine_persisted_blocks_total", .{ .help = "Blocks persisted to the database" }, opts),
+            .persisted_head = .init("engine_persisted_head", .{ .help = "Block number of the last persisted block" }, opts),
+        };
+    }
+
+    fn deinit(self: *Metrics) void {
+        self.new_payload_ns.deinit();
+        self.forkchoice_updated.deinit();
+    }
+};
+
 
 pub const PayloadStatus = struct {
     pub const Status = enum { valid, invalid, syncing, accepted };

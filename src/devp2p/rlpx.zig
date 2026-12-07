@@ -24,10 +24,6 @@ const max_inflight_writes_per_peer = 24;
 
 const log = std.log.scoped(.rlpx);
 
-fn secondsSince(io: std.Io, start: std.Io.Timestamp) f64 {
-    const ns = start.durationTo(std.Io.Timestamp.now(io, .awake)).toNanoseconds();
-    return @as(f64, @floatFromInt(ns)) / std.time.ns_per_s;
-}
 
 const DisconnectReason = enum(u8) {
     requested = 0x00,
@@ -268,7 +264,7 @@ pub const Server = struct {
             try self.drainWriteQueue();
 
             const wait_start = std.Io.Timestamp.now(self.io, .awake);
-            self.metrics.loop_busy_seconds.incrBy(secondsSince(self.io, busy_start));
+            self.metrics.loop_busy_ns.incrBy(@intCast(busy_start.untilNow(self.io, .awake).toNanoseconds()));
             _ = self.io.swapCancelProtection(.unblocked);
             self.io.checkCancel() catch break;
             const awaited = self.batch.awaitConcurrent(self.io, .{ .duration = .{
@@ -277,7 +273,7 @@ pub const Server = struct {
             } });
             _ = self.io.swapCancelProtection(.blocked);
             busy_start = std.Io.Timestamp.now(self.io, .awake);
-            self.metrics.loop_wait_seconds.incrBy(secondsSince(self.io, wait_start));
+            self.metrics.loop_wait_ns.incrBy(@intCast(wait_start.untilNow(self.io, .awake).toNanoseconds()));
             awaited catch |e| switch (e) {
                 std.Io.Cancelable.Canceled => return e,
                 else => continue,
@@ -1301,8 +1297,8 @@ const Metrics = struct {
     bytes_sent: prom.Counter(u64),
     messages_received: prom.CounterVec(u64, CapLabels),
     messages_dropped: prom.CounterVec(u64, CapLabels),
-    loop_wait_seconds: prom.Counter(f64),
-    loop_busy_seconds: prom.Counter(f64),
+    loop_wait_ns: prom.Counter(u64),
+    loop_busy_ns: prom.Counter(u64),
 
     const DisconnectLabels = struct { stage: []const u8, side: []const u8, reason: []const u8 };
     const CapLabels = struct { cap: []const u8 };
@@ -1331,8 +1327,8 @@ const Metrics = struct {
             .bytes_sent = .init("rlpx_bytes_sent_total", .{}, opts),
             .messages_received = messages_received,
             .messages_dropped = messages_dropped,
-            .loop_wait_seconds = .init("rlpx_loop_wait_seconds_total", .{ .help = "Time the peer loop spent waiting on the IO batch" }, opts),
-            .loop_busy_seconds = .init("rlpx_loop_busy_seconds_total", .{ .help = "Time the peer loop spent processing" }, opts),
+            .loop_wait_ns = .init("rlpx_loop_wait_nanoseconds_total", .{ .help = "Time the peer loop spent waiting on the IO batch" }, opts),
+            .loop_busy_ns = .init("rlpx_loop_busy_nanoseconds_total", .{ .help = "Time the peer loop spent processing" }, opts),
         };
     }
 

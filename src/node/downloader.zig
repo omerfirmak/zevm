@@ -25,7 +25,7 @@ const progress_log_interval: std.Io.Duration = .fromSeconds(8);
 const idle_progress_log_interval: std.Io.Duration = .fromSeconds(60);
 const arena_retain_limit = (32 << 20) - 64;
 const max_snap_flush_queue_bytes = 2048 << 20;
-const max_snap_flush_seconds = 0.5;
+const max_snap_flush: std.Io.Duration = .fromMilliseconds(500);
 const expected_code_count = 20_000_000;
 const hash_window_size = 32 << 10;
 const hash_window_nodes = 2 * hash_window_size + 128;
@@ -165,12 +165,12 @@ pub const Downloader = struct {
         var busy_start = std.Io.Timestamp.now(self.io, .awake);
         while (true) {
             const wait_start = std.Io.Timestamp.now(self.io, .awake);
-            self.metrics.loop_busy_seconds.incrBy(secondsSince(self.io, busy_start));
+            self.metrics.loop_busy_ns.incrBy(@intCast(busy_start.untilNow(self.io, .awake).toNanoseconds()));
             const event = try select.await();
             const cancel_protection = self.io.swapCancelProtection(.blocked);
             defer _ = self.io.swapCancelProtection(cancel_protection);
             busy_start = std.Io.Timestamp.now(self.io, .awake);
-            self.metrics.loop_wait_seconds.incrBy(secondsSince(self.io, wait_start));
+            self.metrics.loop_wait_ns.incrBy(@intCast(wait_start.untilNow(self.io, .awake).toNanoseconds()));
 
             switch (event) {
                 .eth => |res| {
@@ -302,7 +302,7 @@ pub const Downloader = struct {
             },
         };
 
-        self.metrics.verify_seconds.observe(.{ .msg = response.msgName() }, secondsSince(self.io, start)) catch {};
+        self.metrics.verify_ns.observe(.{ .msg = response.msgName() }, @intCast(start.untilNow(self.io, .awake).toNanoseconds())) catch {};
         self.validated_responses.putOneUncancelable(self.io, .{ .arena = gpa, .resp = response, .outcome = outcome }) catch unreachable;
     }
 
@@ -366,7 +366,7 @@ pub const Downloader = struct {
         const start = std.Io.Timestamp.now(self.io, .awake);
         var current_node = self.snap_flush_queue.inner.first;
         while (current_node) |list_node| {
-            if (secondsSince(self.io, start) > max_snap_flush_seconds) return;
+            if (start.untilNow(self.io, .awake).nanoseconds > max_snap_flush.nanoseconds) return;
             current_node = list_node.next;
             const flush = &@as(*List(QueuedSnapFlush).Node, @alignCast(@fieldParentPtr("node", list_node))).elem;
             if (self.hasPrecedingSnapRequest(flush)) continue;
@@ -635,7 +635,7 @@ pub const Downloader = struct {
     }
 
     fn sendRequest(self: *Self, provider: anytype, pick_peer_fn: anytype, req: anytype) !void {
-        const sent_at = std.Io.Clock.now(.real, self.io);
+        const sent_at = std.Io.Clock.now(.awake, self.io);
         errdefer {
             req.peer = invalid_peer;
             req.deadline = sent_at;
@@ -670,11 +670,11 @@ pub const Downloader = struct {
             const request: *List(Request(Message)).Node = @alignCast(@fieldParentPtr("node", node));
 
             if (request.elem.id == id and std.meta.eql(peer, request.elem.peer) and std.meta.eql(request_tag, request.elem.msg)) {
-                const delay = request.elem.sent_at.untilNow(self.io, .real);
+                const delay = request.elem.sent_at.untilNow(self.io, .awake);
                 provider.observeDelay(peer, request_tag, delay);
-                self.metrics.response_seconds.observe(
+                self.metrics.response_ns.observe(
                     .{ .msg = @tagName(request_tag) },
-                    @as(f64, @floatFromInt(delay.toNanoseconds())) / std.time.ns_per_s,
+                    @intCast(delay.toNanoseconds()),
                 ) catch {};
                 list.inner.remove(node);
                 node.next = null;
@@ -711,7 +711,7 @@ pub const Downloader = struct {
     ) void {
         var current_node = list.inner.first;
 
-        const now = std.Io.Clock.now(.real, self.io);
+        const now = std.Io.Clock.now(.awake, self.io);
         while (current_node) |node| {
             const next_node = node.next;
             const request: *List(Request(Message)).Node = @alignCast(@fieldParentPtr("node", node));
@@ -1418,7 +1418,7 @@ pub const Downloader = struct {
         const build_start = std.Io.Timestamp.now(self.io, .awake);
         var scanned: u64 = 0;
         defer if (scanned > 0) {
-            self.metrics.batch_build_seconds.observe(secondsSince(self.io, build_start));
+            self.metrics.batch_build_ns.observe(@intCast(build_start.untilNow(self.io, .awake).toNanoseconds()));
             self.metrics.batch_accounts_scanned.incrBy(scanned);
         };
 
@@ -1905,12 +1905,12 @@ pub const Downloader = struct {
     fn commitTxn(self: *Self, txn: kv.Transaction, op: []const u8, started_at: std.Io.Timestamp) !void {
         const commit_start = std.Io.Timestamp.now(self.io, .awake);
         try txn.commit();
-        self.metrics.db_commit_seconds.observe(.{ .op = op }, secondsSince(self.io, commit_start)) catch {};
-        self.metrics.db_txn_seconds.observe(.{ .op = op }, secondsSince(self.io, started_at)) catch {};
+        self.metrics.db_commit_ns.observe(.{ .op = op }, @intCast(commit_start.untilNow(self.io, .awake).toNanoseconds())) catch {};
+        self.metrics.db_txn_ns.observe(.{ .op = op }, @intCast(started_at.untilNow(self.io, .awake).toNanoseconds())) catch {};
     }
 
     fn observeHandle(self: *Self, msg: []const u8, started_at: std.Io.Timestamp) void {
-        self.metrics.handle_seconds.observe(.{ .msg = msg }, secondsSince(self.io, started_at)) catch {};
+        self.metrics.handle_ns.observe(.{ .msg = msg }, @intCast(started_at.untilNow(self.io, .awake).toNanoseconds())) catch {};
     }
 
     pub fn writeMetrics(self: *Self, writer: *std.Io.Writer) !void {
@@ -2233,19 +2233,20 @@ fn slimToFullAccount(slim: snap.SlimAccount) types.Account {
 }
 
 const Metrics = struct {
-    const duration_buckets: []const f64 = &.{ 0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30 };
+    const ms = std.time.ns_per_ms;
+    const duration_buckets: []const u64 = &.{ 1 * ms, 5 * ms, 10 * ms, 50 * ms, 100 * ms, 250 * ms, 500 * ms, 1000 * ms, 2500 * ms, 5000 * ms, 10000 * ms, 30000 * ms };
     const MsgLabels = struct { msg: []const u8 };
     const RequestLabels = struct { proto: []const u8, state: []const u8 };
     const KindLabels = struct { kind: []const u8 };
     const OpLabels = struct { op: []const u8 };
 
-    loop_busy_seconds: prom.Counter(f64),
-    loop_wait_seconds: prom.Counter(f64),
-    handle_seconds: prom.HistogramVec(f64, MsgLabels, duration_buckets),
+    loop_busy_ns: prom.Counter(u64),
+    loop_wait_ns: prom.Counter(u64),
+    handle_ns: prom.HistogramVec(u64, MsgLabels, duration_buckets),
     requests_sent: prom.CounterVec(u64, MsgLabels),
     request_timeouts: prom.CounterVec(u64, MsgLabels),
-    response_seconds: prom.HistogramVec(f64, MsgLabels, duration_buckets),
-    verify_seconds: prom.HistogramVec(f64, MsgLabels, duration_buckets),
+    response_ns: prom.HistogramVec(u64, MsgLabels, duration_buckets),
+    verify_ns: prom.HistogramVec(u64, MsgLabels, duration_buckets),
     requests: prom.GaugeVec(u64, RequestLabels),
     sync_target: prom.Gauge(u64),
     chain_head: prom.Gauge(u64),
@@ -2253,10 +2254,10 @@ const Metrics = struct {
     pivot: prom.Gauge(u64),
     state_progress: prom.GaugeVec(f64, KindLabels),
     heal_blocks_remaining: prom.Gauge(u64),
-    db_txn_seconds: prom.HistogramVec(f64, OpLabels, duration_buckets),
-    db_commit_seconds: prom.HistogramVec(f64, OpLabels, duration_buckets),
+    db_txn_ns: prom.HistogramVec(u64, OpLabels, duration_buckets),
+    db_commit_ns: prom.HistogramVec(u64, OpLabels, duration_buckets),
     db_size_bytes: prom.Gauge(u64),
-    batch_build_seconds: prom.Histogram(f64, duration_buckets),
+    batch_build_ns: prom.Histogram(u64, duration_buckets),
     batch_accounts_scanned: prom.Counter(u64),
     snap_flush_queue_entries: prom.Gauge(u64),
     snap_flush_queue_bytes: prom.Gauge(u64),
@@ -2265,32 +2266,32 @@ const Metrics = struct {
 
     fn init(allocator: std.mem.Allocator, io: std.Io) !Metrics {
         const opts: prom.RegistryOpts = .{};
-        var handle_seconds: @FieldType(Metrics, "handle_seconds") = try .init(allocator, io, "downloader_handle_seconds", .{ .help = "Time the downloader loop spent handling a message or tick" }, opts);
-        errdefer handle_seconds.deinit();
+        var handle_ns: @FieldType(Metrics, "handle_ns") = try .init(allocator, io, "downloader_handle_nanoseconds", .{ .help = "Time the downloader loop spent handling a message or tick" }, opts);
+        errdefer handle_ns.deinit();
         var requests_sent: @FieldType(Metrics, "requests_sent") = try .init(allocator, io, "downloader_requests_sent_total", .{ .help = "Requests sent to peers" }, opts);
         errdefer requests_sent.deinit();
         var request_timeouts: @FieldType(Metrics, "request_timeouts") = try .init(allocator, io, "downloader_request_timeouts_total", .{ .help = "Requests that timed out" }, opts);
         errdefer request_timeouts.deinit();
-        var response_seconds: @FieldType(Metrics, "response_seconds") = try .init(allocator, io, "downloader_response_seconds", .{ .help = "Time from sending a request to matching its response" }, opts);
-        errdefer response_seconds.deinit();
-        var verify_seconds: @FieldType(Metrics, "verify_seconds") = try .init(allocator, io, "downloader_verify_seconds", .{ .help = "Time spent verifying a snap response off the downloader loop" }, opts);
-        errdefer verify_seconds.deinit();
+        var response_ns: @FieldType(Metrics, "response_ns") = try .init(allocator, io, "downloader_response_nanoseconds", .{ .help = "Time from sending a request to matching its response" }, opts);
+        errdefer response_ns.deinit();
+        var verify_ns: @FieldType(Metrics, "verify_ns") = try .init(allocator, io, "downloader_verify_nanoseconds", .{ .help = "Time spent verifying a snap response off the downloader loop" }, opts);
+        errdefer verify_ns.deinit();
         var requests: @FieldType(Metrics, "requests") = try .init(allocator, io, "downloader_requests", .{ .help = "Requests by protocol and state" }, opts);
         errdefer requests.deinit();
         var state_progress: @FieldType(Metrics, "state_progress") = try .init(allocator, io, "downloader_state_progress", .{ .help = "State download progress in percent of the keyspace" }, opts);
         errdefer state_progress.deinit();
-        var db_txn_seconds: @FieldType(Metrics, "db_txn_seconds") = try .init(allocator, io, "downloader_db_txn_seconds", .{ .help = "Write transaction duration from begin to commit, by operation" }, opts);
-        errdefer db_txn_seconds.deinit();
-        const db_commit_seconds: @FieldType(Metrics, "db_commit_seconds") = try .init(allocator, io, "downloader_db_commit_seconds", .{ .help = "Write transaction commit duration, by operation" }, opts);
+        var db_txn_ns: @FieldType(Metrics, "db_txn_ns") = try .init(allocator, io, "downloader_db_txn_nanoseconds", .{ .help = "Write transaction duration from begin to commit, by operation" }, opts);
+        errdefer db_txn_ns.deinit();
+        const db_commit_ns: @FieldType(Metrics, "db_commit_ns") = try .init(allocator, io, "downloader_db_commit_nanoseconds", .{ .help = "Write transaction commit duration, by operation" }, opts);
 
         return .{
-            .loop_busy_seconds = .init("downloader_loop_busy_seconds_total", .{ .help = "Time the downloader loop spent processing" }, opts),
-            .loop_wait_seconds = .init("downloader_loop_wait_seconds_total", .{ .help = "Time the downloader loop spent waiting for messages" }, opts),
-            .handle_seconds = handle_seconds,
+            .loop_busy_ns = .init("downloader_loop_busy_nanoseconds_total", .{ .help = "Time the downloader loop spent processing" }, opts),
+            .loop_wait_ns = .init("downloader_loop_wait_nanoseconds_total", .{ .help = "Time the downloader loop spent waiting for messages" }, opts),
+            .handle_ns = handle_ns,
             .requests_sent = requests_sent,
             .request_timeouts = request_timeouts,
-            .response_seconds = response_seconds,
-            .verify_seconds = verify_seconds,
+            .response_ns = response_ns,
+            .verify_ns = verify_ns,
             .requests = requests,
             .sync_target = .init("downloader_sync_target", .{ .help = "Block number the downloader is syncing towards" }, opts),
             .chain_head = .init("downloader_chain_head", .{ .help = "Last header persisted in the chain" }, opts),
@@ -2298,10 +2299,10 @@ const Metrics = struct {
             .pivot = .init("downloader_pivot", .{ .help = "State download pivot block" }, opts),
             .state_progress = state_progress,
             .heal_blocks_remaining = .init("downloader_heal_blocks_remaining", .{ .help = "Blocks left to heal, 0 when not healing" }, opts),
-            .db_txn_seconds = db_txn_seconds,
-            .db_commit_seconds = db_commit_seconds,
+            .db_txn_ns = db_txn_ns,
+            .db_commit_ns = db_commit_ns,
             .db_size_bytes = .init("downloader_db_size_bytes", .{ .help = "Current size of the state database file" }, opts),
-            .batch_build_seconds = .init("downloader_batch_build_seconds", .{ .help = "Time spent building storage and code request batches" }, opts),
+            .batch_build_ns = .init("downloader_batch_build_nanoseconds", .{ .help = "Time spent building storage and code request batches" }, opts),
             .batch_accounts_scanned = .init("downloader_batch_accounts_scanned_total", .{ .help = "Accounts scanned while building storage and code request batches" }, opts),
             .snap_flush_queue_entries = .init("downloader_snap_flush_queue_entries", .{ .help = "Snap responses waiting to be written to the database" }, opts),
             .snap_flush_queue_bytes = .init("downloader_snap_flush_queue_bytes", .{ .help = "Memory held by the snap responses waiting to be written" }, opts),
@@ -2311,7 +2312,3 @@ const Metrics = struct {
     }
 };
 
-fn secondsSince(io: std.Io, start: std.Io.Timestamp) f64 {
-    const ns = start.durationTo(std.Io.Timestamp.now(io, .awake)).toNanoseconds();
-    return @as(f64, @floatFromInt(ns)) / std.time.ns_per_s;
-}

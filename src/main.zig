@@ -231,9 +231,13 @@ fn runNode(init: std.process.Init, opts: Options) !void {
         &snapproto,
     );
 
+    var engine: Engine = try .init(init.io, slabs.allocator(), &opts.config, &eth_db, &downloader);
+    defer engine.deinit();
+
     const metrics_sources = [_]metrics.Source{
         .from(rlpx.Server, &rlpx_server),
         .from(Downloader, &downloader),
+        .from(Engine, &engine),
     };
     var metrics_http: metrics.HttpServer = try .init(init.io, slabs.allocator(), &metrics_sources, opts.metrics_addr);
     var metrics_thread = try init.io.concurrent(metrics.HttpServer.run, .{&metrics_http});
@@ -250,8 +254,6 @@ fn runNode(init: std.process.Init, opts: Options) !void {
     const jwt_secret = try jwt.loadOrCreateSecret(init.io, datadir, opts.authrpc_jwtsecret);
     var authrpc_server: RpcServer = .{};
     try eth_api.register(init.arena.allocator(), &authrpc_server);
-    var engine: Engine = try .init(init.io, slabs.allocator(), &opts.config, &eth_db, &downloader);
-    defer engine.deinit();
     var engine_api: EngineApi = .init(&engine);
     try engine_api.register(init.arena.allocator(), &authrpc_server);
 
