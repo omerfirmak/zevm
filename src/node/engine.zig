@@ -172,9 +172,10 @@ pub const Engine = struct {
             },
         };
 
+        const validate_start = std.Io.Timestamp.now(self.io, .awake);
         const head = try bucket_arena.create(Block);
         head.* = .{
-            .post = validator.Validator.init(self.allocator, self.eth_db).validate(
+            .post = validator.Validator.init(self.allocator, self.eth_db, &self.metrics).validate(
                 self.io,
                 bucket_arena,
                 block,
@@ -187,6 +188,7 @@ pub const Engine = struct {
             },
             .parent = view.head,
         };
+        self.metrics.validate_ns.observe(@intCast(validate_start.untilNow(self.io, .awake).toNanoseconds()));
 
         {
             self.lock.lockUncancelable(self.io);
@@ -381,7 +383,7 @@ pub const Engine = struct {
     }
 };
 
-const Metrics = struct {
+pub const Metrics = struct {
     const ms = std.time.ns_per_ms;
     const duration_buckets: []const u64 = &.{ 5 * ms, 10 * ms, 25 * ms, 50 * ms, 100 * ms, 250 * ms, 500 * ms, 1000 * ms, 2500 * ms, 5000 * ms, 10000 * ms, 30000 * ms };
     const StatusLabels = struct { status: []const u8 };
@@ -392,6 +394,8 @@ const Metrics = struct {
     head: prom.Gauge(u64),
     gas_used: prom.Counter(u64),
     transactions: prom.Counter(u64),
+    validate_ns: prom.Histogram(u64, duration_buckets),
+    state_root_ns: prom.Histogram(u64, duration_buckets),
     persist_ns: prom.Histogram(u64, duration_buckets),
     persist_wait_ns: prom.Counter(u64),
     persist_failures: prom.Counter(u64),
@@ -411,6 +415,8 @@ const Metrics = struct {
             .head = .init("engine_head", .{ .help = "Block number of the latest forkchoice head the engine knows" }, opts),
             .gas_used = .init("engine_gas_used_total", .{ .help = "Gas used by the validated payloads" }, opts),
             .transactions = .init("engine_transactions_total", .{ .help = "Transactions in the validated payloads" }, opts),
+            .validate_ns = .init("engine_validate_nanoseconds", .{ .help = "Time spent validating a valid payload, execution and state root together" }, opts),
+            .state_root_ns = .init("engine_state_root_nanoseconds", .{ .help = "Time spent computing the state root of a valid payload, concurrently with execution" }, opts),
             .persist_ns = .init("engine_persist_nanoseconds", .{ .help = "Time spent persisting a bucket" }, opts),
             .persist_wait_ns = .init("engine_persist_wait_nanoseconds_total", .{ .help = "Time newPayload spent waiting for the previous persistence" }, opts),
             .persist_failures = .init("engine_persist_failures_total", .{ .help = "Failed bucket persistences" }, opts),
@@ -424,7 +430,6 @@ const Metrics = struct {
         self.forkchoice_updated.deinit();
     }
 };
-
 
 pub const PayloadStatus = struct {
     pub const Status = enum { valid, invalid, syncing, accepted };

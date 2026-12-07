@@ -12,6 +12,7 @@ const EthDb = @import("../db/eth.zig").Eth;
 const DiffMaps = @import("../processor/bal.zig").DiffMaps;
 const State = @import("../evm/state.zig").State;
 const View = @import("view.zig").View;
+const Metrics = @import("engine.zig").Metrics;
 
 pub const ValidatedBlock = struct {
     header: types.BlockHeader,
@@ -26,9 +27,10 @@ pub const Validator = struct {
 
     gpa: std.mem.Allocator,
     eth_db: *EthDb,
+    metrics: *Metrics,
 
-    pub fn init(gpa: std.mem.Allocator, eth_db: *EthDb) Self {
-        return .{ .gpa = gpa, .eth_db = eth_db };
+    pub fn init(gpa: std.mem.Allocator, eth_db: *EthDb, metrics: *Metrics) Self {
+        return .{ .gpa = gpa, .eth_db = eth_db, .metrics = metrics };
     }
 
     pub fn validate(
@@ -77,6 +79,7 @@ pub const Validator = struct {
         view: *const View,
         validated: *ValidatedBlock,
     ) !void {
+        const started_at = std.Io.Timestamp.now(io, .awake);
         var scratch_arena = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
@@ -135,6 +138,7 @@ pub const Validator = struct {
         validated.hashed_bal = hashed_bal;
         validated.storage_collectors = storage_collectors;
         validated.account_collector = account_collector;
+        self.metrics.state_root_ns.observe(@intCast(started_at.untilNow(io, .awake).toNanoseconds()));
     }
 
     fn updateAccountsShard(
