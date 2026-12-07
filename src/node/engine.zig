@@ -403,7 +403,8 @@ pub const ExecutionPayload = struct {
         defer for (body_txs[0..n_body_txs], raw_txs[0..n_body_txs]) |body, raw| {
             if (body.value.ptr != raw.value.ptr) allocator.free(body.value);
         };
-        for (payload.transactions, 0..) |bytes, i| {
+        for (payload.transactions, 0..) |payload_bytes, i| {
+            const bytes = try allocator.dupe(u8, payload_bytes); //todo: avoid
             _ = try txs[i].decodeFromRLP(allocator, bytes);
             raw_txs[i] = .{ .value = bytes };
             if (bytes.len > 0 and bytes[0] <= 0x7f) {
@@ -423,7 +424,8 @@ pub const ExecutionPayload = struct {
         const withdrawals = try allocator.dupe(types.Withdrawal, payload.withdrawals);
 
         var raw_bal: types.BlockAccessLists = undefined;
-        _ = try rlp.deserialize(types.BlockAccessLists, allocator, payload.block_access_list, &raw_bal);
+        const bal_rlp = try allocator.dupe(u8, payload.block_access_list); // todo: avoid
+        _ = try rlp.deserialize(types.BlockAccessLists, allocator, bal_rlp, &raw_bal);
         const bal_hash = crypto.keccak256(payload.block_access_list);
         var extra_data: types.ExtraData = undefined;
         @memcpy(extra_data.buf[0..payload.extra_data.len], payload.extra_data);
