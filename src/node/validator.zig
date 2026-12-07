@@ -66,7 +66,7 @@ pub const Validator = struct {
         try processor.processBlock(scratch, comptime processor.Spec.fromFork(.Amsterdam), &p_block, parent, &state);
 
         try state_root.await(io);
-        validated.state_diff = p_block.bal.?.toDiffMaps();
+        validated.state_diff = try p_block.bal.?.toDiffMaps(output_arena);
         return validated;
     }
 

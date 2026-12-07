@@ -41,6 +41,56 @@ pub const Engine = struct {
     pub const Block = struct {
         post: validator.ValidatedBlock,
         parent: ?*const Block,
+
+        // bucket-wide state-diff, up to and including this block. Views read it without the engine lock.
+        bucket_diff: std.atomic.Value(?*const bal.DiffMaps) = .init(null),
+        bucket_parent: ?*const Block = null,
+
+        fn buildBucketDiff(self: *Block, allocator: std.mem.Allocator) !void {
+            if (self.bucket_diff.raw != null) return;
+            if (self.post.header.number % bucket_blocks == 0 or self.parent == null) {
+                self.bucket_parent = self.parent;
+                self.bucket_diff.store(&self.post.state_diff, .release);
+                return;
+            }
+
+            const parent = self.parent.?;
+            if (parent.bucket_diff.load(.acquire)) |bucket_diff| {
+                const merged = try allocator.create(bal.DiffMaps);
+                merged.* = try mergeDiffs(allocator, bucket_diff, &self.post.state_diff);
+                self.bucket_parent = parent.bucket_parent;
+                self.bucket_diff.store(merged, .release);
+            }
+        }
+
+        fn mergeDiffs(allocator: std.mem.Allocator, older: *const bal.DiffMaps, newer: *const bal.DiffMaps) !bal.DiffMaps {
+            var merged: bal.DiffMaps = .{ .accounts = .empty, .slots = .empty, .codes = .empty };
+            errdefer {
+                merged.accounts.deinit(allocator);
+                merged.slots.deinit(allocator);
+                merged.codes.deinit(allocator);
+            }
+            try merged.accounts.ensureTotalCapacity(allocator, older.accounts.count() + newer.accounts.count());
+            try merged.slots.ensureTotalCapacity(allocator, older.slots.count() + newer.slots.count());
+            try merged.codes.ensureTotalCapacity(allocator, older.codes.count() + newer.codes.count());
+
+            putWrites(&merged, older);
+            putWrites(&merged, newer);
+            return merged;
+        }
+
+        fn putWrites(dst: *bal.DiffMaps, src: *const bal.DiffMaps) void {
+            var accounts = src.accounts.iterator();
+            while (accounts.next()) |entry| {
+                if (!entry.value_ptr.changes.readOnly()) dst.accounts.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.*);
+            }
+            var slots = src.slots.iterator();
+            while (slots.next()) |entry| {
+                if (entry.value_ptr.slot_changes.changes.len > 0) dst.slots.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.*);
+            }
+            var codes = src.codes.iterator();
+            while (codes.next()) |entry| dst.codes.putAssumeCapacity(entry.key_ptr.*, entry.value_ptr.*);
+        }
     };
 
     const Persistance = struct {
@@ -221,16 +271,12 @@ pub const Engine = struct {
         self: *Self,
         state: ForkchoiceState,
     ) !PayloadStatus {
-        self.lock.lockUncancelable(self.io);
-        if (self.findHead(state.head_block_hash)) |head| {
-            self.head = state.head_block_hash;
-            self.lock.unlock(self.io);
-            self.metrics.head.set(head.post.header.number);
-            log.info("fcu head {} 0x{x}", .{ head.post.header.number, &state.head_block_hash });
+        const head, const latest_hash, const latest_number = try self.setHead(state.head_block_hash);
+        if (head) |h| {
+            self.metrics.head.set(h.post.header.number);
+            log.info("fcu head {} 0x{x}", .{ h.post.header.number, &state.head_block_hash });
             return .valid(state.head_block_hash);
         }
-        const latest_newpayload = self.latest_new_payload;
-        self.lock.unlock(self.io);
 
         const txn = try self.eth_db.kv_store.transaction_ro();
         defer txn.abort() catch {};
@@ -243,11 +289,25 @@ pub const Engine = struct {
             need_catchup = true;
         }
         if (need_catchup) {
-            if (std.meta.eql(latest_newpayload.hash, state.head_block_hash))
-                _ = self.downloader.setTarget(latest_newpayload.number, latest_newpayload.hash) catch |e|
+            if (std.meta.eql(latest_hash, state.head_block_hash))
+                _ = self.downloader.setTarget(latest_number, latest_hash) catch |e|
                     std.log.warn("failed to update the sync target: {}", .{e});
             return .syncing;
         } else return .valid(state.head_block_hash);
+    }
+
+    fn setHead(self: *Self, hash: [32]u8) !struct { ?*Block, [32]u8, u64 } {
+        self.lock.lockUncancelable(self.io);
+        defer self.lock.unlock(self.io);
+
+        const head = self.findHead(hash) orelse
+            return .{ null, self.latest_new_payload.hash, self.latest_new_payload.number };
+
+        self.head = hash;
+        const bucket_arena = self.progress[bucket(head.post.header.number) % self.progress.len].arena.allocator();
+        try head.buildBucketDiff(bucket_arena);
+
+        return .{ head, self.latest_new_payload.hash, self.latest_new_payload.number };
     }
 
     pub fn openView(self: *Self, hash: [32]u8) !View {

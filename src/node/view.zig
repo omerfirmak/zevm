@@ -9,6 +9,7 @@ const kv = @import("../db/kv.zig");
 
 const EthDb = @import("../db/eth.zig").Eth;
 const Engine = @import("engine.zig").Engine;
+const DiffMaps = @import("../processor/bal.zig").DiffMaps;
 const DbState = @import("../db/state.zig").CommittedState;
 const AccountTrie = @import("../trie/account_trie.zig").AccountTrie;
 const StorageTrie = @import("../trie/storage_trie.zig").StorageTrie;
@@ -39,6 +40,26 @@ pub const View = struct {
     };
 
     pub fn blocks(self: *const View) BlockIterator {
+        return .{ .block = self.head, .txn_head = self.txn_head };
+    }
+
+    pub const DiffIterator = struct {
+        block: ?*const Engine.Block,
+        txn_head: u64,
+
+        pub fn next(self: *DiffIterator) ?*const DiffMaps {
+            const block = self.block orelse return null;
+            if (block.post.header.number <= self.txn_head) return null;
+            if (block.bucket_diff.load(.acquire)) |diff| {
+                self.block = block.bucket_parent;
+                return diff;
+            }
+            self.block = block.parent;
+            return &block.post.state_diff;
+        }
+    };
+
+    pub fn diffs(self: *const View) DiffIterator {
         return .{ .block = self.head, .txn_head = self.txn_head };
     }
 
@@ -77,9 +98,9 @@ pub const View = struct {
     pub fn account(self: *const View, addr: u160) !?types.Account {
         try self.enter();
         defer self.exit();
-        var it = self.blocks();
-        while (it.next()) |head| {
-            const entry = head.post.state_diff.accounts.getPtr(addr) orelse continue;
+        var it = self.diffs();
+        while (it.next()) |diff_maps| {
+            const entry = diff_maps.accounts.getPtr(addr) orelse continue;
             if (entry.changes.readOnly()) continue;
             const diff = try entry.changes.accountDiff();
 
@@ -96,9 +117,9 @@ pub const View = struct {
     pub fn storage(self: *const View, key: types.StorageLookup) !?u256 {
         try self.enter();
         defer self.exit();
-        var it = self.blocks();
-        while (it.next()) |head| {
-            const entry = head.post.state_diff.slots.getPtr(key) orelse continue;
+        var it = self.diffs();
+        while (it.next()) |diff_maps| {
+            const entry = diff_maps.slots.getPtr(key) orelse continue;
             if (entry.slot_changes.changes.len > 0) return entry.slot_changes.lastValue();
         }
         return null;
@@ -107,13 +128,9 @@ pub const View = struct {
     pub fn code(self: *const View, hash: [32]u8) !?[]const u8 {
         try self.enter();
         defer self.exit();
-        var it = self.blocks();
-        while (it.next()) |head| {
-            var accounts = head.post.state_diff.accounts.valueIterator();
-            while (accounts.next()) |entry| {
-                const code_hash = entry.post_code_hash orelse continue;
-                if (std.mem.eql(u8, &code_hash, &hash)) return (try entry.changes.accountDiff()).code.?;
-            }
+        var it = self.diffs();
+        while (it.next()) |diff_maps| {
+            if (diff_maps.codes.get(hash)) |bytes| return bytes;
         }
         return null;
     }

@@ -29,9 +29,20 @@ pub const SlotEntry = struct {
     pre_block: u256 = undefined,
 };
 
+pub const CodeMap = std.HashMapUnmanaged([32]u8, []const u8, struct {
+    pub fn eql(_: @This(), a: [32]u8, b: [32]u8) bool {
+        return std.mem.eql(u8, &a, &b);
+    }
+
+    pub fn hash(_: @This(), code_hash: [32]u8) u64 {
+        return std.mem.readInt(u64, code_hash[0..8], .little);
+    }
+}, 80);
+
 pub const DiffMaps = struct {
     accounts: storage.AddressKeyedMap(AccountEntry),
     slots: storage.SlotKeyedMap(SlotEntry),
+    codes: CodeMap,
 };
 
 pub const Prepared = struct {
@@ -81,14 +92,20 @@ pub const Prepared = struct {
         return self;
     }
 
-    pub fn toDiffMaps(self: *Prepared) DiffMaps {
+    pub fn toDiffMaps(self: *Prepared, allocator: std.mem.Allocator) !DiffMaps {
+        var codes: CodeMap = .empty;
+        errdefer codes.deinit(allocator);
         for (self.original) |account| {
-            self.map.getPtr(account.addr).?.changes = account;
+            const entry = self.map.getPtr(account.addr).?;
+            entry.changes = account;
             for (account.storage_changes) |sc| {
                 self.slot_map.getPtr(.{ .address = account.addr, .slot = sc.key }).?.slot_changes = sc;
             }
+            if (entry.post_code_hash) |code_hash| {
+                try codes.put(allocator, code_hash, account.code_changes[account.code_changes.len - 1].code);
+            }
         }
-        return .{ .accounts = self.map, .slots = self.slot_map };
+        return .{ .accounts = self.map, .slots = self.slot_map, .codes = codes };
     }
 
     pub fn validateWrites(self: *Prepared, index: u32, state: *State) void {
