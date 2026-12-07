@@ -193,9 +193,10 @@ pub const Server = struct {
             self.tx_buf = &self.tx_bufs[0];
         }
         if (self.tx_count == 0) return;
-        self.socket.sendMany(self.io, self.tx_msgs[0..self.tx_count], .{}) catch |e| {
-            log.debug("sendMany errored with {} for {} packets", .{ e, self.tx_count });
-        };
+        const err, const sent = self.socket.sendManyTimeout(self.io, self.tx_msgs[0..self.tx_count], .{}, .{
+            .duration = .{ .raw = .fromMilliseconds(100), .clock = .awake },
+        });
+        if (err) |e| log.debug("sendManyTimeout errored with {} after {}/{} packets", .{ e, sent, self.tx_count });
     }
 
     fn nextNonce(self: *Self) [12]u8 {
