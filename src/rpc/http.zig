@@ -9,13 +9,14 @@ pub const HttpServer = struct {
     const Self = @This();
 
     const io_buf_len = 8 * 1024;
-    const max_body_len = 1024 * 1024;
+    const max_auth_body_len = 128 * 1024 * 1024;
 
     io: std.Io,
     arena: std.heap.ArenaAllocator,
     rpc: *const jsonrpc.Server,
     listener: std.Io.net.Server,
     jwt_secret: ?jwt.Secret = null,
+    max_body_len: usize = 1024 * 1024,
 
     pub fn init(
         io: std.Io,
@@ -34,6 +35,7 @@ pub const HttpServer = struct {
     pub fn with_auth(self: Self, secret: jwt.Secret) Self {
         var s = self;
         s.jwt_secret = secret;
+        s.max_body_len = max_auth_body_len;
         return s;
     }
 
@@ -83,7 +85,7 @@ pub const HttpServer = struct {
         }
 
         const body_reader = try request.readerExpectContinue(&.{});
-        const body = body_reader.allocRemaining(allocator, .limited(max_body_len)) catch |e| switch (e) {
+        const body = body_reader.allocRemaining(allocator, .limited(self.max_body_len)) catch |e| switch (e) {
             error.StreamTooLong => return request.respond("", .{ .status = .payload_too_large, .keep_alive = false }),
             else => return e,
         };
