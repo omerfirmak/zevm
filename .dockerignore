@@ -1,0 +1,19 @@
+# build outputs and caches, rebuilt inside the image
+zig-out
+.zig-cache
+zig-pkg
+
+# local node data and test fixtures
+datadir
+monitoring
+fixtures
+zk_fixtures
+*.tar.gz
+
+# not needed for the build
+.git
+.claude
+*.png
+*.html
+*.out
+*.diff
