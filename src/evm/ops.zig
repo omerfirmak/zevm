@@ -368,7 +368,7 @@ pub fn Ops(comptime cfg: Config) type {
 
         pub fn jump(_: InstructionPointer, gas: u64, stack_head: StackPtr, frame: *evm.Frame) evm.Errors!void {
             const new_stack_head, const args = try frame.stackPop(stack_head, 1, 0);
-            const dest = frame.code.isValidJumpDest(args[0]) orelse return evm.Errors.InvalidJumpDest;
+            const dest = frame.code.isValidJumpDest(args[0], jumpdest) orelse return evm.Errors.InvalidJumpDest;
             return next(dest + 1, gas, fork.constantGas(.JUMP) + fork.constantGas(.JUMPDEST), new_stack_head, frame);
         }
 
@@ -378,7 +378,7 @@ pub fn Ops(comptime cfg: Config) type {
                 return next(next_ip, gas, fork.constantGas(.JUMPI), new_stack_head, frame);
             }
 
-            const dest = frame.code.isValidJumpDest(args[1]) orelse return evm.Errors.InvalidJumpDest;
+            const dest = frame.code.isValidJumpDest(args[1], jumpdest) orelse return evm.Errors.InvalidJumpDest;
             return next(dest + 1, gas, fork.constantGas(.JUMPI) + fork.constantGas(.JUMPDEST), new_stack_head, frame);
         }
 

@@ -53,15 +53,13 @@ pub fn deinit(self: *const Bytecode, gpa: std.mem.Allocator) void {
 }
 
 // Checks if the given program counter is a valid jump destionation
-pub fn isValidJumpDest(self: *const Bytecode, pc: u256) ?InstructionPointer {
+pub fn isValidJumpDest(self: *const Bytecode, pc: u256, comptime jumpdest_fn: ops.Fn) ?InstructionPointer {
     if (pc >= self.bytes.len) {
         @branchHint(.unlikely);
         return null;
     }
     const truncated_pc: usize = @intCast(pc);
-    if (self.threaded_code[truncated_pc] == null or
-        self.bytes[truncated_pc] != Opcode.JUMPDEST.byte())
-    {
+    if (self.threaded_code[truncated_pc] != @as(ops.FnOpaquePtr, @ptrCast(@alignCast(jumpdest_fn)))) {
         @branchHint(.unlikely);
         return null;
     }
