@@ -27,20 +27,18 @@ pub fn init(gpa: std.mem.Allocator, bytes: []const u8, comptime cfg: Config) !By
     while (pc < bytes.len) {
         const opcode = bytes[pc];
         const imm_len = immediateLength(cfg, bytes, pc);
-        threaded_code[pc] = jump_table[opcode];
-        // Immediate bytes aren't instructions, leave their function pointers null
-        if (imm_len > 0) threaded_code[pc + 1 ..][0..32].* = @splat(null);
-
-        switch (opcode) {
+        if (imm_len > 0) {
+            threaded_code[pc] = jump_table[opcode];
+            // Immediate bytes aren't instructions, leave their function pointers null
+            threaded_code[pc + 1 ..][0..32].* = @splat(null);
+            pc += 1 + imm_len;
+        } else {
             // An immediate in the invalid range isn't skipped and the instruction is invalid
-            Opcode.DUPN.byte(), Opcode.SWAPN.byte(), Opcode.EXCHANGE.byte() => if (cfg.fork.isEnabled(.Amsterdam) and
-                imm_len == 0 and pc + 1 < bytes.len)
-            {
-                threaded_code[pc] = jump_table[Opcode.INVALID.byte()];
-            },
-            else => {},
+            const invalid_imm = cfg.fork.isEnabled(.Amsterdam) and pc + 1 < bytes.len and
+                (opcode == Opcode.DUPN.byte() or opcode == Opcode.SWAPN.byte() or opcode == Opcode.EXCHANGE.byte());
+            threaded_code[pc] = jump_table[if (invalid_imm) Opcode.INVALID.byte() else opcode];
+            pc += 1;
         }
-        pc += 1 + imm_len;
     }
     @memset(threaded_code[pc..], jump_table[Opcode.STOP.byte()]);
 
