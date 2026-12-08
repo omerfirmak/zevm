@@ -448,7 +448,12 @@ pub const Engine = struct {
 pub const Metrics = struct {
     const ms = std.time.ns_per_ms;
     const us = std.time.ns_per_us;
-    const duration_buckets: []const u64 = &.{ 100 * us, 1 * ms, 5 * ms, 10 * ms, 25 * ms, 50 * ms, 100 * ms, 250 * ms, 500 * ms, 1000 * ms, 2500 * ms, 5000 * ms, 10000 * ms, 30000 * ms };
+    const duration_buckets: []const u64 = &.{
+        100 * us,  1 * ms,    5 * ms,     10 * ms,    25 * ms,  50 * ms,
+        60 * ms,   70 * ms,   80 * ms,    90 * ms,    100 * ms, 125 * ms,
+        150 * ms,  175 * ms,  200 * ms,   250 * ms,   500 * ms, 1000 * ms,
+        2500 * ms, 5000 * ms, 10000 * ms, 30000 * ms,
+    };
     const StatusLabels = struct { status: []const u8 };
 
     new_payload_ns: prom.HistogramVec(u64, StatusLabels, duration_buckets),
