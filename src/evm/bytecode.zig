@@ -29,7 +29,7 @@ pub fn init(gpa: std.mem.Allocator, bytes: []const u8, comptime cfg: Config) !By
         const imm_len = immediateLength(cfg, bytes, pc);
         threaded_code[pc] = jump_table[opcode];
         // Immediate bytes aren't instructions, leave their function pointers null
-        @memset(threaded_code[pc + 1 ..][0..imm_len], null);
+        if (imm_len > 0) threaded_code[pc + 1 ..][0..32].* = @splat(null);
 
         switch (opcode) {
             // An immediate in the invalid range isn't skipped and the instruction is invalid
