@@ -206,6 +206,7 @@ pub const Engine = struct {
 
         const bucket_index = bucket_number % self.progress.len;
         const bucket_arena = self.progress[bucket_index].arena.allocator();
+        const decode_start = std.Io.Timestamp.now(self.io, .awake);
         const block = payload.toBlock(
             comptime processor.Spec.fromFork(.Amsterdam),
             bucket_arena,
@@ -221,6 +222,7 @@ pub const Engine = struct {
                 return .invalid(err);
             },
         };
+        self.metrics.decode_ns.observe(@intCast(decode_start.untilNow(self.io, .awake).toNanoseconds()));
 
         const validate_start = std.Io.Timestamp.now(self.io, .awake);
         const head = try bucket_arena.create(Block);
@@ -445,7 +447,8 @@ pub const Engine = struct {
 
 pub const Metrics = struct {
     const ms = std.time.ns_per_ms;
-    const duration_buckets: []const u64 = &.{ 5 * ms, 10 * ms, 25 * ms, 50 * ms, 100 * ms, 250 * ms, 500 * ms, 1000 * ms, 2500 * ms, 5000 * ms, 10000 * ms, 30000 * ms };
+    const us = std.time.ns_per_us;
+    const duration_buckets: []const u64 = &.{ 100 * us, 1 * ms, 5 * ms, 10 * ms, 25 * ms, 50 * ms, 100 * ms, 250 * ms, 500 * ms, 1000 * ms, 2500 * ms, 5000 * ms, 10000 * ms, 30000 * ms };
     const StatusLabels = struct { status: []const u8 };
 
     new_payload_ns: prom.HistogramVec(u64, StatusLabels, duration_buckets),
@@ -454,8 +457,15 @@ pub const Metrics = struct {
     head: prom.Gauge(u64),
     gas_used: prom.Counter(u64),
     transactions: prom.Counter(u64),
+    decode_ns: prom.Histogram(u64, duration_buckets),
     validate_ns: prom.Histogram(u64, duration_buckets),
+    execute_ns: prom.Histogram(u64, duration_buckets),
     state_root_ns: prom.Histogram(u64, duration_buckets),
+    state_root_wait_ns: prom.Histogram(u64, duration_buckets),
+    state_root_inline: prom.Counter(u64),
+    state_root_storage_ns: prom.Histogram(u64, duration_buckets),
+    state_root_shard_ns: prom.Histogram(u64, duration_buckets),
+    state_root_account_ns: prom.Histogram(u64, duration_buckets),
     persist_ns: prom.Histogram(u64, duration_buckets),
     persist_wait_ns: prom.Counter(u64),
     persist_failures: prom.Counter(u64),
@@ -466,7 +476,8 @@ pub const Metrics = struct {
         const opts: prom.RegistryOpts = .{};
         var new_payload_ns: @FieldType(Metrics, "new_payload_ns") = try .init(allocator, io, "engine_new_payload_nanoseconds", .{ .help = "engine_newPayload handling time, by returned status" }, opts);
         errdefer new_payload_ns.deinit();
-        const forkchoice_updated: @FieldType(Metrics, "forkchoice_updated") = try .init(allocator, io, "engine_forkchoice_updated_total", .{ .help = "engine_forkchoiceUpdated calls, by returned status" }, opts);
+        var forkchoice_updated: @FieldType(Metrics, "forkchoice_updated") = try .init(allocator, io, "engine_forkchoice_updated_total", .{ .help = "engine_forkchoiceUpdated calls, by returned status" }, opts);
+        errdefer forkchoice_updated.deinit();
 
         return .{
             .new_payload_ns = new_payload_ns,
@@ -475,6 +486,13 @@ pub const Metrics = struct {
             .head = .init("engine_head", .{ .help = "Block number of the latest forkchoice head the engine knows" }, opts),
             .gas_used = .init("engine_gas_used_total", .{ .help = "Gas used by the validated payloads" }, opts),
             .transactions = .init("engine_transactions_total", .{ .help = "Transactions in the validated payloads" }, opts),
+            .decode_ns = .init("engine_decode_nanoseconds", .{ .help = "Time spent decoding a payload into a block, including sender recovery" }, opts),
+            .execute_ns = .init("engine_execute_nanoseconds", .{ .help = "Time spent executing a block" }, opts),
+            .state_root_wait_ns = .init("engine_state_root_wait_nanoseconds", .{ .help = "Time validation waited for the state root after execution finished" }, opts),
+            .state_root_inline = .init("engine_state_root_inline_total", .{ .help = "State root computations that ran inline before execution, instead of concurrently" }, opts),
+            .state_root_storage_ns = .init("engine_state_root_storage_nanoseconds", .{ .help = "Wall time of the state root's parallel account and storage trie phase" }, opts),
+            .state_root_shard_ns = .init("engine_state_root_shard_nanoseconds", .{ .help = "Time each state root shard took, sum over the storage phase gives the effective parallelism" }, opts),
+            .state_root_account_ns = .init("engine_state_root_account_nanoseconds", .{ .help = "Time spent updating and hashing the account trie" }, opts),
             .validate_ns = .init("engine_validate_nanoseconds", .{ .help = "Time spent validating a valid payload, execution and state root together" }, opts),
             .state_root_ns = .init("engine_state_root_nanoseconds", .{ .help = "Time spent computing the state root of a valid payload, concurrently with execution" }, opts),
             .persist_ns = .init("engine_persist_nanoseconds", .{ .help = "Time spent persisting a bucket" }, opts),

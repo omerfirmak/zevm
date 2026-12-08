@@ -62,10 +62,15 @@ pub const Validator = struct {
         defer root_view.deinit();
         var state_root = io.async(Validator.validateStateRoot, .{ self, io, output_arena, &p_block, parent, &root_view, &validated });
         defer state_root.cancel(io) catch {};
+        if (state_root.any_future == null) self.metrics.state_root_inline.incr();
 
+        const execute_start = std.Io.Timestamp.now(io, .awake);
         try processor.processBlock(scratch, comptime processor.Spec.fromFork(.Amsterdam), &p_block, parent, &state);
+        const execute_done = std.Io.Timestamp.now(io, .awake);
+        self.metrics.execute_ns.observe(@intCast(execute_start.durationTo(execute_done).toNanoseconds()));
 
         try state_root.await(io);
+        self.metrics.state_root_wait_ns.observe(@intCast(execute_done.untilNow(io, .awake).toNanoseconds()));
         validated.state_diff = try p_block.bal.?.toDiffMaps(output_arena);
         return validated;
     }
@@ -104,6 +109,7 @@ pub const Validator = struct {
         const workers = std.Thread.getCpuCount() catch 1;
         const work_per_worker = @max(1, @divCeil(total_work, workers));
 
+        const storage_start = std.Io.Timestamp.now(io, .awake);
         var work_group = std.Io.Group.init;
         var start: usize = 0;
         var current_work: usize = 0;
@@ -125,6 +131,8 @@ pub const Validator = struct {
         }
 
         try work_group.await(io);
+        const storage_done = std.Io.Timestamp.now(io, .awake);
+        self.metrics.state_root_storage_ns.observe(@intCast(storage_start.durationTo(storage_done).toNanoseconds()));
 
         var account_collector = try trie.NodeCollector.initWithHashMap(output_arena, filtered_bal.len * 66 + filtered_bal.len * 2);
         if (filtered_bal.len > 0) {
@@ -134,6 +142,7 @@ pub const Validator = struct {
             try account_trie.update(account_keys, accounts);
             if (!std.meta.eql(try account_trie.rootHash(), block.block.header.state_root)) return error.StateRootMismatch;
         } else if (!std.meta.eql(parent.state_root, block.block.header.state_root)) return error.StateRootMismatch;
+        self.metrics.state_root_account_ns.observe(@intCast(storage_done.untilNow(io, .awake).toNanoseconds()));
 
         validated.hashed_bal = hashed_bal;
         validated.storage_collectors = storage_collectors;
@@ -153,6 +162,8 @@ pub const Validator = struct {
         storage_collectors: []?trie.NodeCollector,
         prepared_bal: *bal.Prepared,
     ) !void {
+        const io = parent_view.forkchoice.io;
+        const started_at = std.Io.Timestamp.now(io, .awake);
         var scratch_arena = std.heap.ArenaAllocator.init(self.gpa);
         defer scratch_arena.deinit();
         const scratch = scratch_arena.allocator();
@@ -212,5 +223,6 @@ pub const Validator = struct {
             account_key.* = account_hash;
             updated_account.* = if (account.isEmpty()) null else account;
         }
+        self.metrics.state_root_shard_ns.observe(@intCast(started_at.untilNow(io, .awake).toNanoseconds()));
     }
 };
