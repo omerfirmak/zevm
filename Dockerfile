@@ -44,7 +44,7 @@ COPY . .
 RUN set -eux; \
     default_cpu=baseline; \
     if [ "$(uname -m)" = x86_64 ]; then default_cpu=x86_64_v3; fi; \
-    zig build zevm -Doptimize=${ZEVM_OPTIMIZE} -Dcpu=${ZEVM_CPU:-$default_cpu}
+    zig build zevm -Doptimize=${ZEVM_OPTIMIZE} -Dcpu=${ZEVM_CPU:-$default_cpu} -Domit-frame-pointer=true
 
 FROM debian:bookworm-slim
 

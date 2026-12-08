@@ -546,6 +546,7 @@ pub fn build(b: *std.Build) void {
         }),
         .use_llvm = true,
     });
+    main_exe.root_module.omit_frame_pointer = b.option(bool, "omit-frame-pointer", "Omit frame pointers in the zevm executable");
     linkDeps(main_exe.root_module, deps, .native);
     main_exe.root_module.addImport("clap", clap_dep.module("clap"));
     main_exe.root_module.addImport("metrics", metrics_dep.module("metrics"));
