@@ -277,11 +277,7 @@ pub const Downloader = struct {
 
     fn startValidation(self: *Self, arena: *std.heap.ArenaAllocator, response: @FieldType(ValidatedResponse, "resp")) !void {
         defer arena.* = .init(self.allocator);
-        self.task_group.concurrent(
-            self.io,
-            validate,
-            .{ self, arena.*, response },
-        ) catch validate(self, arena.*, response);
+        self.task_group.async(self.io, validate, .{ self, arena.*, response });
     }
 
     fn validate(self: *Self, arena: std.heap.ArenaAllocator, response: @FieldType(ValidatedResponse, "resp")) void {

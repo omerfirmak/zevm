@@ -32,7 +32,7 @@ pub const Dialer = struct {
             self.filter.check(remote, head.number, head.timestamp) and
             self.server.candidatePeer(record))
         {
-            self.dials.concurrent(io, dialTask, .{ self.server, record }) catch return;
+            self.dials.async(io, dialTask, .{ self.server, record });
         }
     }
 

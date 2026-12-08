@@ -135,6 +135,9 @@ fn openDataSubdir(io: std.Io, allocator: std.mem.Allocator, datadir: std.Io.Dir,
 }
 
 pub fn main(init: std.process.Init) !void {
+    const threaded: *std.Io.Threaded = @ptrCast(@alignCast(init.io.userdata));
+    threaded.setAsyncLimit(.unlimited);
+
     var shutdown = try Shutdown.init();
     defer shutdown.deinit(init.io);
 

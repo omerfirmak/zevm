@@ -369,7 +369,7 @@ pub const Engine = struct {
             while (draining.load(.acquire) != 0) std.atomic.spinLoopHint();
             if (number >= 2) self.progress[(number - 2) % self.progress.len].reset();
         }
-        self.persistance.task = try self.io.concurrent(Engine.persistBucket, .{ self, number, self.findHead(self.head) });
+        self.persistance.task = self.io.async(Engine.persistBucket, .{ self, number, self.findHead(self.head) });
         self.persistance.last_persisted_bucket = number;
     }
 
