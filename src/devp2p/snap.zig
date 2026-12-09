@@ -13,10 +13,8 @@ pub const MessageId = enum(u8) {
     storage_ranges = 3,
     get_byte_codes = 4,
     byte_codes = 5,
-    get_trie_nodes = 6,
-    trie_nodes = 7,
-    get_access_lists = 8,
-    access_lists = 9,
+    get_block_access_lists = 8,
+    block_access_lists = 9,
 };
 
 pub const GetAccountRange = struct {
@@ -66,6 +64,17 @@ pub const StorageRanges = struct {
     proof: [][]const u8,
 };
 
+pub const GetBlockAccessLists = struct {
+    id: u64 = 0,
+    hashes: [][32]u8,
+    bytes: u64 = 2_000_000,
+};
+
+pub const BlockAccessLists = struct {
+    id: u64,
+    rlps: []rlp.RawValue,
+};
+
 pub const Message = union(MessageId) {
     get_account_range: GetAccountRange,
     account_range: AccountRange,
@@ -73,10 +82,8 @@ pub const Message = union(MessageId) {
     storage_ranges: StorageRanges,
     get_byte_codes: GetByteCodes,
     byte_codes: ByteCodes,
-    get_trie_nodes: rlp.RawValue,
-    trie_nodes: rlp.RawValue,
-    get_access_lists: rlp.RawValue,
-    access_lists: rlp.RawValue,
+    get_block_access_lists: GetBlockAccessLists,
+    block_access_lists: BlockAccessLists,
 
     pub fn lessThan(_: void, left: Message, right: Message) bool {
         switch (left) {
@@ -98,8 +105,8 @@ pub const Message = union(MessageId) {
 
 pub const Config: proto.Config = .{
     .name = "snap",
-    .version = 1,
-    .message_count = 8,
+    .version = 2,
+    .message_count = 10,
     .required = false,
     .Message = Message,
     .default_rtt = .fromSeconds(5),
