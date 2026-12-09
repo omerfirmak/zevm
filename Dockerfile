@@ -2,7 +2,7 @@
 
 FROM debian:bookworm-slim AS build
 
-ARG ZIG_VERSION=0.17.0
+ARG ZIG_VERSION=0.17.1
 # Zig's release signing key, from https://ziglang.org/download/
 ARG ZIG_PUBKEY=RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U
 # Empty means x86_64_v3 (AVX2) on x86_64 and baseline elsewhere.

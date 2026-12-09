@@ -16,7 +16,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Build node
         run: zig build zevm
@@ -43,7 +43,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Download and extract state test fixtures
         run: curl -L https://github.com/ethereum/execution-specs/releases/download/tests%40v21.0.3/fixtures.tar.gz | tar -xz
@@ -64,7 +64,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Download and extract blockchain engine test fixtures
         run: curl -L https://github.com/ethereum/execution-specs/releases/download/tests%40v21.0.3/fixtures.tar.gz | tar -xz
@@ -85,7 +85,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Download and extract state test fixtures
         run: curl -L https://github.com/ethereum/execution-specs/releases/download/tests%40v21.0.3/fixtures.tar.gz | tar -xz
@@ -106,7 +106,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Download and extract transaction test fixtures
         run: curl -L https://github.com/ethereum/execution-specs/releases/download/tests%40v21.0.3/fixtures.tar.gz | tar -xz
@@ -127,7 +127,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Download and extract zkEVM test fixtures
         run: |
@@ -160,7 +160,7 @@ jobs:
 
       - uses: mlugg/setup-zig@v2
         with:
-          version: 0.17.0
+          version: 0.17.1
 
       - name: Build guest
         run: zig build zisk -Doptimize=ReleaseFast
