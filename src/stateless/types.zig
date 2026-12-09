@@ -1,11 +1,7 @@
 // Copyright (c) 2025-2026 zevm authors
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-const std = @import("std");
-const ssz_utils = @import("ssz").utils;
-const List = ssz_utils.List;
-const ProgressiveList = ssz_utils.ProgressiveList;
-const ProgressiveByteList = ssz_utils.ProgressiveByteList;
+const ssz = @import("ssz");
 
 const MAX_EXTRA_DATA_BYTES = 32;
 const MAX_WITNESS_HEADERS = 256;
@@ -13,101 +9,100 @@ const MAX_BYTES_PER_WITNESS_NODE = 1 << 10;
 const MAX_BYTES_PER_CODE = 1 << 16;
 const MAX_BYTES_PER_HEADER = 1 << 10;
 
-pub const Withdrawal = struct {
-    index: u64,
-    validator_index: u64,
-    address: [20]u8,
-    amount: u64,
-};
+pub const Withdrawal = ssz.FixedContainerType(struct {
+    index: ssz.UintType(64),
+    validator_index: ssz.UintType(64),
+    address: ssz.ByteVectorType(20),
+    amount: ssz.UintType(64),
+});
 
-pub const ExecutionPayload = struct {
-    pub const ssz_progressive_container = true;
+pub const ExecutionPayload = ssz.VariableProgressiveContainerType(struct {
+    parent_hash: ssz.ByteVectorType(32),
+    fee_recipient: ssz.ByteVectorType(20),
+    state_root: ssz.ByteVectorType(32),
+    receipts_root: ssz.ByteVectorType(32),
+    logs_bloom: ssz.ByteVectorType(256),
+    prev_randao: ssz.ByteVectorType(32),
+    block_number: ssz.UintType(64),
+    gas_limit: ssz.UintType(64),
+    gas_used: ssz.UintType(64),
+    timestamp: ssz.UintType(64),
+    extra_data: ssz.ByteListType(MAX_EXTRA_DATA_BYTES),
+    base_fee_per_gas: ssz.UintType(256),
+    block_hash: ssz.ByteVectorType(32),
+    transactions: ssz.VariableProgressiveListType(ssz.ProgressiveByteListType(.{}), .{}),
+    withdrawals: ssz.FixedProgressiveListType(Withdrawal, .{}),
+    blob_gas_used: ssz.UintType(64),
+    excess_blob_gas: ssz.UintType(64),
+    block_access_list: ssz.ProgressiveByteListType(.{}),
+    slot_number: ssz.UintType(64),
+}, &@as([19]u1, @splat(1)));
 
-    parent_hash: [32]u8,
-    fee_recipient: [20]u8,
-    state_root: [32]u8,
-    receipts_root: [32]u8,
-    logs_bloom: [256]u8,
-    prev_randao: [32]u8,
-    block_number: u64,
-    gas_limit: u64,
-    gas_used: u64,
-    timestamp: u64,
-    extra_data: List(u8, MAX_EXTRA_DATA_BYTES),
-    base_fee_per_gas: u256,
-    block_hash: [32]u8,
-    transactions: ProgressiveList(ProgressiveByteList),
-    withdrawals: ProgressiveList(Withdrawal),
-    blob_gas_used: u64,
-    excess_blob_gas: u64,
-    block_access_list: ProgressiveByteList,
-    slot_number: u64,
-};
+pub const DepositRequest = ssz.FixedContainerType(struct {
+    pubkey: ssz.ByteVectorType(48),
+    withdrawal_credentials: ssz.ByteVectorType(32),
+    amount: ssz.UintType(64),
+    signature: ssz.ByteVectorType(96),
+    index: ssz.UintType(64),
+});
 
-pub const DepositRequest = struct {
-    pubkey: [48]u8,
-    withdrawal_credentials: [32]u8,
-    amount: u64,
-    signature: [96]u8,
-    index: u64,
-};
+pub const WithdrawalRequest = ssz.FixedContainerType(struct {
+    source_address: ssz.ByteVectorType(20),
+    validator_pubkey: ssz.ByteVectorType(48),
+    amount: ssz.UintType(64),
+});
 
-pub const WithdrawalRequest = struct {
-    source_address: [20]u8,
-    validator_pubkey: [48]u8,
-    amount: u64,
-};
+pub const ConsolidationRequest = ssz.FixedContainerType(struct {
+    source_address: ssz.ByteVectorType(20),
+    source_pubkey: ssz.ByteVectorType(48),
+    target_pubkey: ssz.ByteVectorType(48),
+});
 
-pub const ConsolidationRequest = struct {
-    source_address: [20]u8,
-    source_pubkey: [48]u8,
-    target_pubkey: [48]u8,
-};
+pub const BuilderDepositRequest = ssz.FixedContainerType(struct {
+    pubkey: ssz.ByteVectorType(48),
+    withdrawal_credentials: ssz.ByteVectorType(32),
+    amount: ssz.UintType(64),
+    signature: ssz.ByteVectorType(96),
+});
 
-pub const BuilderDepositRequest = struct {
-    pubkey: [48]u8,
-    withdrawal_credentials: [32]u8,
-    amount: u64,
-    signature: [96]u8,
-};
+pub const BuilderExitRequest = ssz.FixedContainerType(struct {
+    source_address: ssz.ByteVectorType(20),
+    pubkey: ssz.ByteVectorType(48),
+});
 
-pub const BuilderExitRequest = struct {
-    source_address: [20]u8,
-    pubkey: [48]u8,
-};
+pub const ExecutionRequests = ssz.VariableProgressiveContainerType(struct {
+    deposits: ssz.FixedProgressiveListType(DepositRequest, .{}),
+    withdrawals: ssz.FixedProgressiveListType(WithdrawalRequest, .{}),
+    consolidations: ssz.FixedProgressiveListType(ConsolidationRequest, .{}),
+    builder_deposits: ssz.FixedProgressiveListType(BuilderDepositRequest, .{}),
+    builder_exits: ssz.FixedProgressiveListType(BuilderExitRequest, .{}),
+}, &@as([5]u1, @splat(1)));
 
-pub const ExecutionRequests = struct {
-    pub const ssz_progressive_container = true;
-
-    deposits: ProgressiveList(DepositRequest),
-    withdrawals: ProgressiveList(WithdrawalRequest),
-    consolidations: ProgressiveList(ConsolidationRequest),
-    builder_deposits: ProgressiveList(BuilderDepositRequest),
-    builder_exits: ProgressiveList(BuilderExitRequest),
-};
-
-pub const NewPayloadRequest = struct {
+pub const NewPayloadRequest = ssz.VariableContainerType(struct {
     execution_payload: ExecutionPayload,
-    versioned_hashes: ProgressiveList([32]u8),
-    parent_beacon_block_root: [32]u8,
+    versioned_hashes: ssz.FixedProgressiveListType(ssz.ByteVectorType(32), .{}),
+    parent_beacon_block_root: ssz.ByteVectorType(32),
     execution_requests: ExecutionRequests,
-};
+});
 
-pub const ExecutionWitness = struct {
-    state: ProgressiveList(List(u8, MAX_BYTES_PER_WITNESS_NODE)),
-    codes: ProgressiveList(List(u8, MAX_BYTES_PER_CODE)),
-    headers: List(List(u8, MAX_BYTES_PER_HEADER), MAX_WITNESS_HEADERS),
-};
+pub const WitnessNodes = ssz.VariableProgressiveListType(ssz.ByteListType(MAX_BYTES_PER_WITNESS_NODE), .{});
+pub const WitnessCodes = ssz.VariableProgressiveListType(ssz.ByteListType(MAX_BYTES_PER_CODE), .{});
 
-pub const StatelessInput = struct {
+pub const ExecutionWitness = ssz.VariableContainerType(struct {
+    state: WitnessNodes,
+    codes: WitnessCodes,
+    headers: ssz.VariableListType(ssz.ByteListType(MAX_BYTES_PER_HEADER), MAX_WITNESS_HEADERS),
+});
+
+pub const StatelessInput = ssz.VariableContainerType(struct {
     new_payload_request: NewPayloadRequest,
     witness: ExecutionWitness,
-    chain_id: u64,
-};
+    chain_id: ssz.UintType(64),
+});
 
-pub const StatelessValidationResult = struct {
-    new_payload_request_root: [32]u8,
-    successful_validation: bool,
-    chain_id: u64,
-    schema_id: u16,
-};
+pub const StatelessValidationResult = ssz.FixedContainerType(struct {
+    new_payload_request_root: ssz.ByteVectorType(32),
+    successful_validation: ssz.BoolType(),
+    chain_id: ssz.UintType(64),
+    schema_id: ssz.UintType(16),
+});

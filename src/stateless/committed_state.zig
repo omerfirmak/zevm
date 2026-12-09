@@ -4,12 +4,8 @@
 const std = @import("std");
 const evm = @import("zevm");
 const types = evm.types;
-const ssz_utils = @import("ssz").utils;
-const List = ssz_utils.List;
-const ProgressiveList = ssz_utils.ProgressiveList;
 
-const MAX_BYTES_PER_WITNESS_NODE = 1 << 10;
-const MAX_BYTES_PER_CODE = 1 << 16;
+const ByteList = std.ArrayList(u8);
 
 pub const Errors = error{
     InvalidWitness,
@@ -26,26 +22,26 @@ pub const CommittedState = struct {
     pub fn init(
         allocator: std.mem.Allocator,
         parent_state_root: [32]u8,
-        state: ProgressiveList(List(u8, MAX_BYTES_PER_WITNESS_NODE)),
-        bytecodes: ProgressiveList(List(u8, MAX_BYTES_PER_CODE)),
+        state: std.ArrayList(ByteList),
+        bytecodes: std.ArrayList(ByteList),
         bal: *const evm.types.BlockAccessLists,
         header_hashes: []const [32]u8,
         parent_number: u64,
     ) !CommittedState {
         var codes: evm.trie.NodesHashMap = .empty;
-        try codes.ensureTotalCapacityContext(allocator, @intCast(bytecodes.len()), .{});
+        try codes.ensureTotalCapacityContext(allocator, @intCast(bytecodes.items.len), .{});
 
-        for (bytecodes.constSlice()) |*bytecode| {
-            const code_hash = evm.crypto.hash.keccak256(bytecode.constSlice());
-            codes.putAssumeCapacityContext(code_hash, bytecode.constSlice(), .{});
+        for (bytecodes.items) |bytecode| {
+            const code_hash = evm.crypto.hash.keccak256(bytecode.items);
+            codes.putAssumeCapacityContext(code_hash, bytecode.items, .{});
         }
 
         var nodes: evm.trie.NodesHashMap = .empty;
-        try nodes.ensureTotalCapacityContext(allocator, @intCast(state.len()), .{});
+        try nodes.ensureTotalCapacityContext(allocator, @intCast(state.items.len), .{});
 
-        for (state.constSlice()) |*node| {
-            const node_hash = evm.crypto.hash.keccak256(node.constSlice());
-            nodes.putAssumeCapacityContext(node_hash, node.constSlice(), .{});
+        for (state.items) |node| {
+            const node_hash = evm.crypto.hash.keccak256(node.items);
+            nodes.putAssumeCapacityContext(node_hash, node.items, .{});
         }
 
         const state_trie = evm.AccountTrie.initFromTrie(

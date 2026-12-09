@@ -60,9 +60,9 @@
             .url = "git+https://github.com/omerfirmak/zig-rlp.git?ref=master#1e95f084fa82bb6f82fd5dbea407cd5f5a2492f1",
             .hash = "rlp-0.1.0-7i0JtCJ2AQBXwbluISZk3QXZ3y3pZch9NFCfS2VSQMcs",
         },
-        .ssz = .{
-            .url = "git+https://github.com/omerfirmak/ssz.zig.git#614e40cb5a532f911057bb887db28b768bed1537",
-            .hash = "ssz-0.0.9-Lfwd6_s1BAC_I_Ynhg1B3diXN-H_vVn5EFLStuss6uR-",
+        .lodestar_z = .{
+            .url = "git+https://github.com/ChainSafe/lodestar#e429fd2dcaba1dfebdf4d8b35f787d510e201e47",
+            .hash = "lodestar_z-0.0.0-pE5cY7uRUgC7mJQgda-gIHFPXdUs3LeObvTLvizXuq0o",
         },
         .zisk = .{
             .url = "git+https://github.com/0xPolygonHermez/zisk?ref=v1.4.0-alpha#64a1f1664184e76053686745d50c6b9aaa51b034",

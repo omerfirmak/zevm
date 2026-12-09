@@ -113,48 +113,6 @@ pub const Platform = enum {
     zkvm,
 };
 
-fn createGuestModule(
-    b: *std.Build,
-    target: std.Build.ResolvedTarget,
-    optimize: std.builtin.OptimizeMode,
-    platform: Platform,
-    d: Deps,
-    main: std.Build.LazyPath,
-    chain_id: u64,
-) *std.Build.Module {
-    const options = b.addOptions();
-    options.addOption(u64, "chain_id", chain_id);
-
-    const ssz_dep = b.dependency("ssz", .{ .target = target, .optimize = optimize });
-
-    const guest_cs_mod = b.createModule(
-        .{ .root_source_file = b.path("src/stateless/committed_state.zig"), .target = target, .optimize = optimize, .link_libc = false, .single_threaded = true, .imports = &.{
-            .{ .name = "rlp", .module = d.rlp_mod },
-            .{ .name = "ssz", .module = ssz_dep.module("ssz.zig") },
-        } },
-    );
-    const guest_zkvm_zevm_mod = createZevmModule(b, target, optimize, guest_cs_mod, platform, d);
-    guest_zkvm_zevm_mod.link_libc = false;
-    guest_zkvm_zevm_mod.single_threaded = true;
-    var guest_mod = b.createModule(.{
-        .root_source_file = main,
-        .target = target,
-        .optimize = optimize,
-        .link_libc = false,
-        .single_threaded = true,
-        .imports = &.{
-            .{ .name = "zkvm", .module = d.zkvm_mod },
-            .{ .name = "zevm", .module = guest_zkvm_zevm_mod },
-            .{ .name = "committed_state", .module = guest_cs_mod },
-            .{ .name = "rlp", .module = d.rlp_mod },
-            .{ .name = "ssz", .module = ssz_dep.module("ssz.zig") },
-        },
-    });
-    guest_mod.addOptions("build_options", options);
-
-    return guest_mod;
-}
-
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
@@ -165,7 +123,6 @@ pub fn build(b: *std.Build) void {
     const clap_dep = b.dependency("clap", .{ .target = target, .optimize = optimize });
     const mcl_dep = b.dependency("mcl", .{});
     const rlp_dep = b.dependency("rlp", .{ .target = target, .optimize = optimize });
-    const ssz_dep = b.dependency("ssz", .{ .target = target, .optimize = optimize });
     const zisk_dep = b.dependency("zisk", .{});
     const snappy_dep = b.dependency("snappy", .{ .target = target, .optimize = optimize });
     const cache_dep = b.dependency("cache", .{ .target = target, .optimize = optimize });
@@ -428,7 +385,6 @@ pub fn build(b: *std.Build) void {
         .target = target,
         .optimize = optimize,
     });
-    stateless_cs_mod.addImport("ssz", ssz_dep.module("ssz.zig"));
     stateless_cs_mod.addImport("rlp", rlp_dep.module("zig-rlp"));
     const stateless_zevm_mod = createZevmModule(b, target, optimize, stateless_cs_mod, .native, deps);
     const guest_mod = b.createModule(.{
@@ -439,7 +395,7 @@ pub fn build(b: *std.Build) void {
     guest_mod.addImport("zevm", stateless_zevm_mod);
     guest_mod.addImport("committed_state", stateless_cs_mod);
     guest_mod.addImport("rlp", rlp_dep.module("zig-rlp"));
-    guest_mod.addImport("ssz", ssz_dep.module("ssz.zig"));
+    guest_mod.addImport("ssz", sszModule(b, target, optimize, .native, deps));
     guest_mod.addOptions("build_options", guest_options);
 
     const zkevm_test_step = b.step("zk-tests", "Run zkEVM blockchain tests");
@@ -565,6 +521,62 @@ pub fn build(b: *std.Build) void {
     const main_step = b.step("zevm", "");
     const main_install = b.addInstallArtifact(main_exe, .{});
     main_step.dependOn(&main_install.step);
+}
+
+// lodestar's ssz, with its hashtree backend swapped for ssz_hasher.zig
+fn sszModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, platform: Platform, d: Deps) *std.Build.Module {
+    const options = b.addOptions();
+    options.addOption(Platform, "platform", platform);
+    const hasher = b.createModule(.{
+        .root_source_file = b.path("src/stateless/ssz_hasher.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{.{ .name = "zkvm", .module = d.zkvm_mod }},
+    });
+    hasher.addOptions("build_options", options);
+
+    const lodestar = b.dependency("lodestar_z", .{ .target = target, .optimize = optimize });
+    lodestar.module("hashing").addImport("hashtree", hasher);
+    return lodestar.module("ssz");
+}
+
+fn createGuestModule(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    platform: Platform,
+    d: Deps,
+    main: std.Build.LazyPath,
+    chain_id: u64,
+) *std.Build.Module {
+    const options = b.addOptions();
+    options.addOption(u64, "chain_id", chain_id);
+
+    const guest_cs_mod = b.createModule(
+        .{ .root_source_file = b.path("src/stateless/committed_state.zig"), .target = target, .optimize = optimize, .link_libc = false, .single_threaded = true, .imports = &.{
+            .{ .name = "rlp", .module = d.rlp_mod },
+        } },
+    );
+    const guest_zkvm_zevm_mod = createZevmModule(b, target, optimize, guest_cs_mod, platform, d);
+    guest_zkvm_zevm_mod.link_libc = false;
+    guest_zkvm_zevm_mod.single_threaded = true;
+    var guest_mod = b.createModule(.{
+        .root_source_file = main,
+        .target = target,
+        .optimize = optimize,
+        .link_libc = false,
+        .single_threaded = true,
+        .imports = &.{
+            .{ .name = "zkvm", .module = d.zkvm_mod },
+            .{ .name = "zevm", .module = guest_zkvm_zevm_mod },
+            .{ .name = "committed_state", .module = guest_cs_mod },
+            .{ .name = "rlp", .module = d.rlp_mod },
+            .{ .name = "ssz", .module = sszModule(b, target, optimize, platform, d) },
+        },
+    });
+    guest_mod.addOptions("build_options", options);
+
+    return guest_mod;
 }
 
 fn clientId(b: *std.Build, target: std.Target) []const u8 {

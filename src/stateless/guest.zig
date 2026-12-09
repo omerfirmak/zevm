@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 const std = @import("std");
-const ssz = @import("ssz");
 const rlp = @import("rlp");
 const zevm = @import("zevm");
 const types = @import("types.zig");
@@ -15,7 +14,7 @@ const STATELESS_INPUT_SCHEMA_ID_SIZE: usize = 2;
 
 pub fn verify_ssz(allocator: std.mem.Allocator, input_bytes: []const u8) ![]const u8 {
     @setEvalBranchQuota(200_000);
-    var res: types.StatelessValidationResult = .{
+    var res: types.StatelessValidationResult.Type = .{
         .new_payload_request_root = @splat(0),
         .successful_validation = false,
         .chain_id = 0,
@@ -28,13 +27,13 @@ pub fn verify_ssz(allocator: std.mem.Allocator, input_bytes: []const u8) ![]cons
     if (schema_id != STATELESS_INPUT_SCHEMA_ID)
         return serialize_ssz_result(allocator, res);
 
-    var input: types.StatelessInput = undefined;
-    ssz.deserialize(types.StatelessInput, input_bytes[STATELESS_INPUT_SCHEMA_ID_SIZE..], &input, allocator) catch
+    var input: types.StatelessInput.Type = types.StatelessInput.default_value;
+    types.StatelessInput.bytes.toValue(allocator, input_bytes[STATELESS_INPUT_SCHEMA_ID_SIZE..], &input) catch
         return serialize_ssz_result(allocator, res);
 
     res.chain_id = input.chain_id;
     res.schema_id = STATELESS_INPUT_SCHEMA_ID;
-    ssz.hashTreeRoot(zevm.crypto.hash.Sha256, types.NewPayloadRequest, input.new_payload_request, &res.new_payload_request_root, allocator) catch
+    types.NewPayloadRequest.value.hashTreeRoot(&input.new_payload_request, &res.new_payload_request_root) catch
         return serialize_ssz_result(allocator, res);
 
     if (input.chain_id != @import("build_options").chain_id)
@@ -44,20 +43,20 @@ pub fn verify_ssz(allocator: std.mem.Allocator, input_bytes: []const u8) ![]cons
     return serialize_ssz_result(allocator, res);
 }
 
-fn serialize_ssz_result(allocator: std.mem.Allocator, res: types.StatelessValidationResult) ![]const u8 {
-    var buf: std.ArrayList(u8) = .empty;
-    try ssz.serialize(types.StatelessValidationResult, res, &buf, allocator);
-    return buf.items;
+fn serialize_ssz_result(allocator: std.mem.Allocator, res: types.StatelessValidationResult.Type) ![]const u8 {
+    const buf = try allocator.alloc(u8, types.StatelessValidationResult.fixed_size);
+    _ = types.StatelessValidationResult.value.toBytes(&res, buf);
+    return buf;
 }
 
-pub fn verify(allocator: std.mem.Allocator, input: types.StatelessInput) !void {
+pub fn verify(allocator: std.mem.Allocator, input: types.StatelessInput.Type) !void {
     const spec = comptime zevm.processor.Spec.fromFork(.Amsterdam);
-    const headers = try allocator.alloc(zevm.types.BlockHeader, input.witness.headers.len());
-    const header_hashes = try allocator.alloc([32]u8, input.witness.headers.len());
-    for (input.witness.headers.constSlice(), 0..) |*header_bytes, i| {
-        header_hashes[i] = zevm.crypto.hash.keccak256(header_bytes.constSlice());
-        const consumed = try rlp.deserialize(zevm.types.BlockHeader, allocator, header_bytes.constSlice(), &headers[i]);
-        if (consumed != header_bytes.len()) return error.InvalidWitnessHeader;
+    const headers = try allocator.alloc(zevm.types.BlockHeader, input.witness.headers.items.len);
+    const header_hashes = try allocator.alloc([32]u8, input.witness.headers.items.len);
+    for (input.witness.headers.items, 0..) |header_bytes, i| {
+        header_hashes[i] = zevm.crypto.hash.keccak256(header_bytes.items);
+        const consumed = try rlp.deserialize(zevm.types.BlockHeader, allocator, header_bytes.items, &headers[i]);
+        if (consumed != header_bytes.items.len) return error.InvalidWitnessHeader;
         if (i > 0 and !std.mem.eql(u8, &header_hashes[i - 1], &headers[i].parent_hash)) {
             return error.InvalidAncestors;
         }
@@ -102,16 +101,16 @@ fn assertAccountCodeIsInWitness(committed: *const CommittedState, addr: u160) !v
 
 fn makeBlock(
     allocator: std.mem.Allocator,
-    request: *const types.NewPayloadRequest,
+    request: *const types.NewPayloadRequest.Type,
     chain_id: u64,
 ) !zevm.processor.PreprocessedBlock {
     const p = &request.execution_payload;
 
-    const txs = try allocator.alloc([]const u8, p.transactions.len());
-    for (p.transactions.constSlice(), txs) |*raw, *dst| dst.* = raw.constSlice();
+    const txs = try allocator.alloc([]const u8, p.transactions.items.len);
+    for (p.transactions.items, txs) |raw, *dst| dst.* = raw.items;
 
-    const withdrawals = try allocator.alloc(zevm.types.Withdrawal, p.withdrawals.len());
-    for (p.withdrawals.constSlice(), withdrawals) |*src, *dst| {
+    const withdrawals = try allocator.alloc(zevm.types.Withdrawal, p.withdrawals.items.len);
+    for (p.withdrawals.items, withdrawals) |*src, *dst| {
         dst.* = .{
             .index = src.index,
             .validator_index = src.validator_index,
@@ -131,28 +130,28 @@ fn makeBlock(
         .gas_limit = p.gas_limit,
         .gas_used = p.gas_used,
         .timestamp = p.timestamp,
-        .extra_data = p.extra_data.constSlice(),
+        .extra_data = p.extra_data.items,
         .base_fee_per_gas = p.base_fee_per_gas,
         .block_hash = p.block_hash,
         .transactions = txs,
         .withdrawals = withdrawals,
         .blob_gas_used = p.blob_gas_used,
         .excess_blob_gas = p.excess_blob_gas,
-        .block_access_list = p.block_access_list.constSlice(),
+        .block_access_list = p.block_access_list.items,
         .slot_number = p.slot_number,
     };
 
     return payload.toBlock(
         comptime zevm.processor.Spec.fromFork(.Amsterdam),
         allocator,
-        request.versioned_hashes.constSlice(),
+        request.versioned_hashes.items,
         request.parent_beacon_block_root,
         try flattenRequests(allocator, &request.execution_requests),
         chain_id,
     );
 }
 
-fn flattenRequests(allocator: std.mem.Allocator, requests: *const types.ExecutionRequests) ![]const []const u8 {
+fn flattenRequests(allocator: std.mem.Allocator, requests: *const types.ExecutionRequests.Type) ![]const []const u8 {
     const fields = .{
         .{ 0x00, "deposits" },
         .{ 0x01, "withdrawals" },
@@ -163,12 +162,13 @@ fn flattenRequests(allocator: std.mem.Allocator, requests: *const types.Executio
     const out = try allocator.alloc([]const u8, fields.len);
     var n: usize = 0;
     inline for (fields) |entry| {
-        const items = @field(requests, entry[1]).constSlice();
+        const items = @field(requests, entry[1]).items;
         if (items.len > 0) {
-            var buf: std.ArrayList(u8) = .empty;
-            try buf.append(allocator, entry[0]);
-            for (items) |item| try ssz.serialize(@TypeOf(item), item, &buf, allocator);
-            out[n] = buf.items;
+            const Element = types.ExecutionRequests.getFieldType(entry[1]).Element;
+            const buf = try allocator.alloc(u8, 1 + items.len * Element.fixed_size);
+            buf[0] = entry[0];
+            for (items, 0..) |*item, i| _ = Element.value.toBytes(item, buf[1 + i * Element.fixed_size ..]);
+            out[n] = buf;
             n += 1;
         }
     }
@@ -191,9 +191,9 @@ fn stateCapacities(comptime spec: Spec, bal: zevm.types.BlockAccessLists, codes:
     const delegation_code_len = 23; // 3-byte prefix + 20-byte address
     var num_codes: usize = 0;
     var code_bytes: usize = 0;
-    for (codes.constSlice()) |*code| {
+    for (codes.items) |code| {
         num_codes += 1;
-        code_bytes += code.constSlice().len;
+        code_bytes += code.items.len;
     }
     for (bal) |acc| {
         for (acc.code_changes) |cc| {
