@@ -29,6 +29,7 @@ const RpcHttpServer = @import("rpc/http.zig").HttpServer;
 const jwt = @import("rpc/jwt.zig");
 const metrics = @import("metrics.zig");
 const Shutdown = @import("signals.zig").Shutdown;
+const Ecdsa = std.crypto.sign.ecdsa.EcdsaSecp256k1Sha256;
 
 pub const std_options: std.Options = .{
     .log_level = .info,
@@ -134,6 +135,32 @@ fn openDataSubdir(io: std.Io, allocator: std.mem.Allocator, datadir: std.Io.Dir,
     return allocator.dupe(u8, path[0..len]);
 }
 
+fn loadOrCreateNodeKey(io: std.Io, datadir: std.Io.Dir) !Ecdsa.KeyPair {
+    const file_name = "nodekey";
+
+    var buf: [128]u8 = undefined;
+    if (datadir.readFile(io, file_name, &buf)) |contents| {
+        const secret = jwt.parseSecret(contents) catch |e| {
+            std.log.err("invalid node key in {s}: {}", .{ file_name, e });
+            return e;
+        };
+        return Ecdsa.KeyPair.fromSecretKey(try .fromBytes(secret));
+    } else |e| switch (e) {
+        error.FileNotFound => {},
+        else => return e,
+    }
+
+    const kp = Ecdsa.KeyPair.generate(io);
+    const hex = std.fmt.bytesToHex(kp.secret_key.toBytes(), .lower);
+    try datadir.writeFile(io, .{
+        .sub_path = file_name,
+        .data = &hex,
+        .flags = .{ .exclusive = true, .permissions = .fromMode(0o600) },
+    });
+    std.log.info("generated node key at {s}", .{file_name});
+    return kp;
+}
+
 pub fn main(init: std.process.Init) !void {
     const threaded: *std.Io.Threaded = @ptrCast(@alignCast(init.io.userdata));
     threaded.setAsyncLimit(.unlimited);
@@ -164,12 +191,11 @@ pub fn main(init: std.process.Init) !void {
 }
 
 fn runNode(init: std.process.Init, opts: Options) !void {
-    const kp = std.crypto.sign.ecdsa.EcdsaSecp256k1Sha256.KeyPair.generate(init.io);
-
     var slabs = SlabAllocator.init(init.arena.allocator());
 
     var datadir = try std.Io.Dir.cwd().createDirPathOpen(init.io, opts.datadir, .{});
     defer datadir.close(init.io);
+    const kp = try loadOrCreateNodeKey(init.io, datadir);
     const static_path = try openDataSubdir(init.io, init.arena.allocator(), datadir, "static");
     const mdbx_path = try openDataSubdir(init.io, init.arena.allocator(), datadir, "mdbx");
 
