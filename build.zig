@@ -207,6 +207,8 @@ pub fn build(b: *std.Build) void {
         .lmdbx_mod = mdbx_dep.module("lmdbx"),
     };
 
+    const client_id = clientId(b, target.result);
+
     // Public surface
     const options = b.addOptions();
     options.addOption(State, "state", b.option(
@@ -220,6 +222,7 @@ pub fn build(b: *std.Build) void {
         "Platform selector",
     ) orelse .native;
     options.addOption(Platform, "platform", public_platform);
+    options.addOption([]const u8, "client_id", client_id);
     const zevm_mod = b.addModule("zevm", .{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -242,6 +245,7 @@ pub fn build(b: *std.Build) void {
     const native_opts = b.addOptions();
     native_opts.addOption(State, "state", .empty);
     native_opts.addOption(Platform, "platform", .native);
+    native_opts.addOption([]const u8, "client_id", client_id);
     unit_tests.root_module.addOptions("build_options", native_opts);
     linkDeps(unit_tests.root_module, deps, .native);
     unit_tests.root_module.addImport("metrics", metrics_dep.module("metrics"));
@@ -553,6 +557,7 @@ pub fn build(b: *std.Build) void {
     const main_opts = b.addOptions();
     main_opts.addOption(State, "state", .external);
     main_opts.addOption(Platform, "platform", .native);
+    main_opts.addOption([]const u8, "client_id", client_id);
     main_exe.root_module.addOptions("build_options", main_opts);
     const main_cs_mod = b.createModule(.{ .root_source_file = b.path("test/node_committed_state.zig"), .target = target, .optimize = optimize });
     main_cs_mod.addImport("zevm", main_exe.root_module);
@@ -560,4 +565,16 @@ pub fn build(b: *std.Build) void {
     const main_step = b.step("zevm", "");
     const main_install = b.addInstallArtifact(main_exe, .{});
     main_step.dependOn(&main_install.step);
+}
+
+fn clientId(b: *std.Build, target: std.Target) []const u8 {
+    const version = b.option([]const u8, "version", "Version embedded in the p2p client id (default: git describe)") orelse gitDescribe(b);
+    return b.fmt("zevm/{s}/{t}-{t}/zig{s}", .{ version, target.os.tag, target.cpu.arch, @import("builtin").zig_version_string });
+}
+
+fn gitDescribe(b: *std.Build) []const u8 {
+    const root = b.root.toString(b.allocator) catch return "unknown";
+    var code: u8 = undefined;
+    const out = b.runAllowFail(&.{ "git", "-C", root, "describe", "--tags", "--always", "--dirty" }, &code, .ignore) catch return "unknown";
+    return std.mem.trim(u8, out, &std.ascii.whitespace);
 }

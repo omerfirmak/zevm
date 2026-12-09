@@ -15,6 +15,7 @@ const Aes128 = std.crypto.core.aes.Aes128;
 const Aes256 = std.crypto.core.aes.Aes256;
 const modes = std.crypto.core.modes;
 const prom = @import("metrics");
+const build_options = @import("build_options");
 
 const p2p_version = 5;
 const max_frame_size = 1 << 24;
@@ -215,7 +216,7 @@ pub const Server = struct {
             .proto_handlers = proto_handlers,
             .hello = .{
                 .version = p2p_version,
-                .client_id = "zevm/v0.0.0",
+                .client_id = build_options.client_id,
                 .caps = caps,
                 .listen_port = port,
                 .node_id = identity.public_key.toUncompressedSec1()[1..65].*,

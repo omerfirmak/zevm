@@ -8,6 +8,7 @@ ARG ZIG_PUBKEY=RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U
 # Empty means x86_64_v3 (AVX2) on x86_64 and baseline elsewhere.
 ARG ZEVM_CPU=
 ARG ZEVM_OPTIMIZE=ReleaseFast
+ARG ZEVM_VERSION=unknown
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl xz-utils minisign \
@@ -44,7 +45,7 @@ COPY . .
 RUN set -eux; \
     default_cpu=baseline; \
     if [ "$(uname -m)" = x86_64 ]; then default_cpu=x86_64_v3; fi; \
-    zig build zevm -Doptimize=${ZEVM_OPTIMIZE} -Dcpu=${ZEVM_CPU:-$default_cpu} -Domit-frame-pointer=true
+    zig build zevm -Doptimize=${ZEVM_OPTIMIZE} -Dcpu=${ZEVM_CPU:-$default_cpu} -Domit-frame-pointer=true -Dversion=${ZEVM_VERSION}
 
 FROM debian:bookworm-slim
 
