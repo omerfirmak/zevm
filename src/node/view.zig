@@ -49,12 +49,15 @@ pub const View = struct {
 
         pub fn next(self: *DiffIterator) ?*const DiffMaps {
             const block = self.block orelse return null;
-            if (block.post.header.number <= self.txn_head) return null;
+            const number = block.post.header.number;
             if (block.bucket_diff.load(.acquire)) |diff| {
-                self.block = block.bucket_parent;
+                self.block = if (Engine.bucket(self.txn_head + 1) < Engine.bucket(number))
+                    block.bucket_parent
+                else
+                    null;
                 return diff;
             }
-            self.block = block.parent;
+            self.block = if (number > self.txn_head + 1) block.parent else null;
             return &block.post.state_diff;
         }
     };

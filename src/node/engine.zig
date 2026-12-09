@@ -94,7 +94,8 @@ pub const Engine = struct {
     };
 
     const Persistance = struct {
-        last_persisted_bucket: ?u64,
+        // buckets below this one are on disk, while a task runs it's writing this one
+        persisted_below: u64,
         task: ?std.Io.Future(anyerror!void),
     };
 
@@ -135,7 +136,7 @@ pub const Engine = struct {
             .generation = .init(2),
             .readers = readers,
             .progress = progress,
-            .persistance = .{ .last_persisted_bucket = null, .task = null },
+            .persistance = .{ .persisted_below = 0, .task = null },
             .metrics = metrics,
         };
     }
@@ -201,8 +202,9 @@ pub const Engine = struct {
             try self.eth_db.readHeader(view.txn_head) orelse return .syncing;
 
         const bucket_number = bucket(payload.block_number);
-        if (bucket_number >= persistance_lag_buckets)
-            try self.startPersistance(bucket_number - persistance_lag_buckets);
+        // don't let new buckets overwrite ones that failed to persist
+        if (bucket_number >= persistance_lag_buckets and !try self.startPersistance(bucket_number - persistance_lag_buckets, view.txn_head))
+            return .syncing;
 
         const bucket_index = bucket_number % self.progress.len;
         const bucket_arena = self.progress[bucket_index].arena.allocator();
@@ -315,6 +317,7 @@ pub const Engine = struct {
     pub fn openView(self: *Self, hash: [32]u8) !View {
         self.lock.lockUncancelable(self.io);
         const head = self.findHead(hash);
+        const head_number = if (head) |h| h.post.header.number else 0; // we can't read this without the lock
         const generation = self.generation.load(.monotonic);
         self.lock.unlock(self.io);
 
@@ -325,19 +328,15 @@ pub const Engine = struct {
             .forkchoice = self,
             .generation = generation,
             .txn_head = state_head.number,
-            .head = if (head) |h|
-                if (h.post.header.number > state_head.number) h else null
-            else
-                null,
+            .head = if (head_number > state_head.number) head else null,
             .eth_db = self.eth_db,
             .txn = txn,
         };
 
         try v.enter();
-        var it: ?*const Block = head;
+        var it: ?*const Block = v.head;
         const connected = while (it) |h| : (it = h.parent) {
             if (h.post.header.number == state_head.number + 1) break std.mem.eql(u8, &h.post.header.parent_hash, &state_head.hash);
-            if (h.post.header.number <= state_head.number) break std.mem.eql(u8, &hash, &state_head.hash);
         } else std.mem.eql(u8, &hash, &state_head.hash);
         v.exit();
 
@@ -354,25 +353,31 @@ pub const Engine = struct {
         } else null;
     }
 
-    pub fn startPersistance(self: *Self, number: u64) !void {
+    // returns false if persistance is behind `number`
+    pub fn startPersistance(self: *Self, number: u64, state_head: u64) !bool {
         self.lock.lockUncancelable(self.io);
         defer self.lock.unlock(self.io);
-        if (self.persistance.last_persisted_bucket) |last| {
-            if (last >= number) return;
-        }
+        // persist in order, skipping what's already on disk and retrying a bucket that failed
+        const target = @max(self.persistance.persisted_below + @intFromBool(self.persistance.task != null), bucket(state_head + 1));
+        if (target > number) return true;
+        // only persist buckets the head has moved past, so they're written in full
+        const head = self.findHead(self.head) orelse return false;
+        if (bucket(head.post.header.number) <= target) return false;
 
         if (self.persistance.task) |*task| {
             const wait_start = std.Io.Timestamp.now(self.io, .awake);
             defer self.metrics.persist_wait_ns.incrBy(@intCast(wait_start.untilNow(self.io, .awake).toNanoseconds()));
+            defer self.persistance.task = null;
             try task.await(self.io);
 
             const generation = self.generation.fetchAdd(1, .acq_rel) + 1;
             const draining = &self.readers[(generation - 2) % self.readers.len];
             while (draining.load(.acquire) != 0) std.atomic.spinLoopHint();
-            if (number >= 2) self.progress[(number - 2) % self.progress.len].reset();
+            if (target >= 2) self.progress[(target - 2) % self.progress.len].reset();
         }
-        self.persistance.task = self.io.async(Engine.persistBucket, .{ self, number, self.findHead(self.head) });
-        self.persistance.last_persisted_bucket = number;
+        self.persistance.task = self.io.async(Engine.persistBucket, .{ self, target, head });
+        self.persistance.persisted_below = target;
+        return target == number;
     }
 
     pub fn persistBucket(self: *Self, number: u64, head: ?*const Block) anyerror!void {
