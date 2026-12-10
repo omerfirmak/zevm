@@ -203,7 +203,7 @@ pub fn Ops(comptime cfg: Config) type {
 
         pub fn lt(next_ip: InstructionPointer, gas: u64, stack_head: StackPtr, frame: *evm.Frame) evm.Errors!void {
             const new_stack_head, const args = try frame.stackPop(stack_head, 2, 1);
-            args[0] = coreLt(args[1], args[0]);
+            wideStore(&args[0], coreLt(args[1], args[0]));
             return next(next_ip, gas, fork.constantGas(.LT), new_stack_head, frame);
         }
 
@@ -213,7 +213,7 @@ pub fn Ops(comptime cfg: Config) type {
 
         pub fn gt(next_ip: InstructionPointer, gas: u64, stack_head: StackPtr, frame: *evm.Frame) evm.Errors!void {
             const new_stack_head, const args = try frame.stackPop(stack_head, 2, 1);
-            args[0] = coreGt(args[1], args[0]);
+            wideStore(&args[0], coreGt(args[1], args[0]));
             return next(next_ip, gas, fork.constantGas(.GT), new_stack_head, frame);
         }
 
@@ -223,7 +223,7 @@ pub fn Ops(comptime cfg: Config) type {
 
         pub fn slt(next_ip: InstructionPointer, gas: u64, stack_head: StackPtr, frame: *evm.Frame) evm.Errors!void {
             const new_stack_head, const args = try frame.stackPop(stack_head, 2, 1);
-            args[0] = coreSlt(args[1], args[0]);
+            wideStore(&args[0], coreSlt(args[1], args[0]));
             return next(next_ip, gas, fork.constantGas(.SLT), new_stack_head, frame);
         }
 
@@ -233,7 +233,7 @@ pub fn Ops(comptime cfg: Config) type {
 
         pub fn sgt(next_ip: InstructionPointer, gas: u64, stack_head: StackPtr, frame: *evm.Frame) evm.Errors!void {
             const new_stack_head, const args = try frame.stackPop(stack_head, 2, 1);
-            args[0] = coreSgt(args[1], args[0]);
+            wideStore(&args[0], coreSgt(args[1], args[0]));
             return next(next_ip, gas, fork.constantGas(.SGT), new_stack_head, frame);
         }
 
@@ -243,7 +243,7 @@ pub fn Ops(comptime cfg: Config) type {
 
         pub fn eq(next_ip: InstructionPointer, gas: u64, stack_head: StackPtr, frame: *evm.Frame) evm.Errors!void {
             const new_stack_head, const args = try frame.stackPop(stack_head, 2, 1);
-            args[0] = coreEq(args[1], args[0]);
+            wideStore(&args[0], coreEq(args[1], args[0]));
             return next(next_ip, gas, fork.constantGas(.EQ), new_stack_head, frame);
         }
 
@@ -253,7 +253,7 @@ pub fn Ops(comptime cfg: Config) type {
 
         pub fn iszero(next_ip: InstructionPointer, gas: u64, stack_head: StackPtr, frame: *evm.Frame) evm.Errors!void {
             const new_stack_head, const args = try frame.stackPop(stack_head, 1, 1);
-            args[0] = coreIszero(args[0]);
+            wideStore(&args[0], coreIszero(args[0]));
             return next(next_ip, gas, fork.constantGas(.ISZERO), new_stack_head, frame);
         }
 
@@ -1331,13 +1331,22 @@ fn tracing_hook(next_ip: InstructionPointer, gas: u64, stack_head: StackPtr, fra
     }, .{})});
 }
 
+// Forces the value to be stored in the slot with a 32-byte store. This helps with forwarding the
+// store to the load in the next instruction without it making a round trip to the L1
+inline fn wideStore(slot: *align(32) u256, v: u256) void {
+    const limbs: [4]u64 = @bitCast(v);
+    @as(*@Vector(4, u64), @ptrCast(slot)).* = limbs;
+}
+
 /// Reads `bytes` as the leading bytes of a big-endian value of `total_size` bytes (1–32),
 /// zero-padding the trailing bytes, and writes the result into `value`.
-pub fn readBeSliceToU256(bytes: []const u8, comptime total_size: usize, value: *u256) void {
+pub fn readBeSliceToU256(bytes: []const u8, comptime total_size: usize, value: *align(32) u256) void {
     comptime std.debug.assert(total_size <= 32);
     if (bytes.len >= total_size) {
         @branchHint(.likely);
-        value.* = std.mem.readInt(@Int(.unsigned, total_size * 8), bytes[0..total_size], .big);
+        const v = std.mem.readInt(@Int(.unsigned, total_size * 8), bytes[0..total_size], .big);
+        // above 16 bytes llvm builds the vector in two 128 bit halves and stores them separately
+        if (total_size <= 16) wideStore(value, v) else value.* = v;
     } else {
         @branchHint(.unlikely);
         value.* = 0;

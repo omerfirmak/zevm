@@ -67,7 +67,7 @@ pub fn isValidJumpDest(self: *const Bytecode, pc: u256, comptime jumpdest_fn: op
 }
 
 // Fills bytes read from the bytecode to the given value and clears the upper bytes that were not used
-pub fn readBytesToValue(self: *const Bytecode, ip: InstructionPointer, comptime size: usize, value: *u256) void {
+pub fn readBytesToValue(self: *const Bytecode, ip: InstructionPointer, comptime size: usize, value: *align(32) u256) void {
     comptime std.debug.assert(size <= 32);
 
     const start = ip - self.threaded_code.ptr;

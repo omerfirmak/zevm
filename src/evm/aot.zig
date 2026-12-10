@@ -130,7 +130,7 @@ fn Artifact(comptime cfg: Config, comptime code: []const u8) type {
         }
 
         fn pushValue(pc: usize) u256 {
-            var v: u256 = undefined;
+            var v: u256 align(32) = undefined;
             ops.readBeSliceToU256(code[pc + 1 ..], code[pc] - Opcode.PUSH0.byte(), &v);
             return v;
         }
