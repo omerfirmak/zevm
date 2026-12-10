@@ -47,7 +47,7 @@ pub const Validator = struct {
 
         var committed = try view.state();
         defer committed.deinit();
-        var state = try State.init(scratch, &committed, .{});
+        var state = try State.init(scratch, scratch, &committed, .{});
         var p_block = block;
 
         var validated: ValidatedBlock = .{

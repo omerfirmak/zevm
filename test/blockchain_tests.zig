@@ -166,7 +166,7 @@ fn runBlockchainTest(gpa: std.mem.Allocator, test_case: *const BlockchainTest, c
     for (test_case.blocks, blocks_parsed) |block_entry, *slot| {
         slot.* = prepareBlock(spec, prep_arena.allocator(), block_entry);
     }
-    var state = try state_mod.State.init(prep_arena.allocator(), &committed, .{});
+    var state = try state_mod.State.init(prep_arena.allocator(), prep_arena.allocator(), &committed, .{});
 
     for (test_case.blocks, blocks_parsed) |block_entry, parse_result| {
         var arena = std.heap.ArenaAllocator.init(gpa);

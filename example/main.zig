@@ -14,7 +14,12 @@ pub fn main() !void {
 
     // Set up world state with enough capacity for this example.
     const committed_state = zevm.CommittedState{};
-    var state = try zevm.state.State.init(allocator, &committed_state, fork.stateCapacities(30_000_000));
+    var state = try zevm.state.State.init(
+        allocator,
+        allocator,
+        &committed_state,
+        fork.stateCapacities(30_000_000),
+    );
     defer state.deinit(allocator);
 
     // Sender and contract are pre-funded/deployed by the custom CommittedState.

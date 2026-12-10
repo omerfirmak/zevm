@@ -69,6 +69,7 @@ pub fn verify(allocator: std.mem.Allocator, input: types.StatelessInput.Type) !v
     var committed = try CommittedState.init(allocator, parent.state_root, input.witness.state, input.witness.codes, &block.bal.?.original, header_hashes, parent.number);
     var state = try zevm.state.State.init(
         allocator,
+        allocator,
         &committed,
         stateCapacities(spec.evmSpec(), block.bal.?.original, input.witness.codes, block.block.transactions, block.block.withdrawals.len, block.block.header.gas_used),
     );

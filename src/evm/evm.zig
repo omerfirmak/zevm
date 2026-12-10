@@ -1206,7 +1206,7 @@ test "nested CALL and CREATE propagate missing host code instead of an EVM failu
         defer arena.deinit();
         const a = arena.allocator();
         const committed: @import("committed_state.zig").CommittedState = .{};
-        var state = try State.init(a, &committed, cfg.fork.stateCapacities(1_000_000));
+        var state = try State.init(a, a, &committed, cfg.fork.stateCapacities(1_000_000));
         var context = std.mem.zeroes(Context);
         context.gas_limit = 1_000_000;
         var vm: EVM = undefined;
@@ -1232,7 +1232,7 @@ test "transaction status distinguishes valid reverts and resets for subsequent t
     defer arena.deinit();
     const a = arena.allocator();
     const committed: @import("committed_state.zig").CommittedState = .{};
-    var state = try State.init(a, &committed, cfg.fork.stateCapacities(1_000_000));
+    var state = try State.init(a, a, &committed, cfg.fork.stateCapacities(1_000_000));
     var context = std.mem.zeroes(Context);
     context.gas_limit = 1_000_000;
     var vm: EVM = undefined;

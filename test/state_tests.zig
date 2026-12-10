@@ -186,7 +186,7 @@ fn runStateTest(gpa: std.mem.Allocator, test_case: *const StateTest, fork: []con
             _ = rlp.deserialize(types.Transaction, arena_allocator, txbytes, &decoded_tx) catch |e| break :blk e;
 
             const sender = zevm.processor.recoverTxSender(arena_allocator, &decoded_tx, context.chainid) catch |e| break :blk e;
-            state = try state_mod.State.init(arena_allocator, &committed, .{});
+            state = try state_mod.State.init(arena_allocator, arena_allocator, &committed, .{});
             try vm.init(arena_allocator, arena_allocator, &context, .{});
 
             const msg = zevm.processor.messageFromTx(arena_allocator, &decoded_tx, sender) catch |e| break :blk e;

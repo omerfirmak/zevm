@@ -87,7 +87,7 @@ fn runBenchmark(io: std.Io, allocator: std.mem.Allocator, bench_def: BenchmarkDe
     defer allocator.free(bytecode);
 
     const committed_state = state_mod.CommittedState{};
-    var state = try state_mod.State.init(allocator, &committed_state, bench_fork.fork.stateCapacities(30_000_000));
+    var state = try state_mod.State.init(allocator, allocator, &committed_state, bench_fork.fork.stateCapacities(30_000_000));
     defer state.deinit(allocator);
 
     _ = try state.accounts.write(BENCH_CALLER, .{

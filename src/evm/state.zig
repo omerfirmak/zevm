@@ -25,6 +25,7 @@ pub const State = struct {
     const Self = @This();
 
     gpa: std.mem.Allocator,
+    bytecode_allocator: std.mem.Allocator,
     committed_state: *const CommittedState,
 
     accounts: storage.AccountStorage,
@@ -32,34 +33,30 @@ pub const State = struct {
     transient_storage: storage.TransientStorage,
     code_storage: storage.CodeStorage,
 
-    deployed_bytecode_allocator: std.heap.BufferFirstAllocator,
-
-    pub fn init(gpa: std.mem.Allocator, committed_state: *const CommittedState, caps: Capacities) !Self {
+    pub fn init(gpa: std.mem.Allocator, bytecode_allocator: std.mem.Allocator, committed_state: *const CommittedState, caps: Capacities) !Self {
         var code_storage = storage.CodeStorage.empty;
         try code_storage.ensureTotalCapacity(gpa, caps.code_slots);
         return Self{
             .gpa = gpa,
+            .bytecode_allocator = bytecode_allocator,
             .committed_state = committed_state,
             .accounts = try storage.AccountStorage.init(gpa, caps.account_dirties, caps.account_journal, .{ .inner = committed_state }),
             .contract_state = try storage.ContractStorage.init(gpa, caps.contract_dirties, caps.contract_journal, .{ .inner = committed_state }),
             .transient_storage = try storage.TransientStorage.init(gpa, caps.transient_dirties, caps.transient_journal, {}),
             .code_storage = code_storage,
-            .deployed_bytecode_allocator = .init(try gpa.alloc(u8, caps.bytecode_buf), gpa),
         };
     }
 
     pub fn deinit(self: *Self, gpa: std.mem.Allocator) void {
-        const bytecode_allocator = self.deployed_bytecode_allocator.allocator();
         var codes = self.code_storage.valueIterator();
         while (codes.next()) |bytecode| {
-            bytecode.deinit(bytecode_allocator);
-            bytecode_allocator.free(bytecode.bytes);
+            bytecode.deinit(self.bytecode_allocator);
+            self.bytecode_allocator.free(bytecode.bytes);
         }
         self.code_storage.deinit(gpa);
         self.accounts.deinit();
         self.contract_state.deinit();
         self.transient_storage.deinit();
-        gpa.free(self.deployed_bytecode_allocator.fixed_buffer_allocator.buffer);
     }
 
     pub fn snapshot(self: *Self) Snapshot {
@@ -106,9 +103,8 @@ pub const State = struct {
     pub fn deploy_code(self: *Self, hash: [32]u8, code: []const u8, comptime cfg: Config) !void {
         if (self.code_storage.contains(hash)) return;
 
-        const allocator = self.deployed_bytecode_allocator.allocator();
-        const code_bytes = try allocator.dupe(u8, code);
-        const bytecode = try Bytecode.init(allocator, code_bytes, cfg);
+        const code_bytes = try self.bytecode_allocator.dupe(u8, code);
+        const bytecode = try Bytecode.init(self.bytecode_allocator, code_bytes, cfg);
         try self.code_storage.put(self.gpa, hash, bytecode);
     }
 };
