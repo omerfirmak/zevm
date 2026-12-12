@@ -39,6 +39,7 @@ const max_pending = 8192;
 const seen_bits = 1 << 21;
 const seen_bytes = seen_bits / 8;
 const seen_probes = 8;
+const walk_seeds = 8;
 
 const log = std.log.scoped(.discv5);
 
@@ -89,6 +90,7 @@ pub const Server = struct {
     pending: []Pending,
     seen: []u8,
     seen_salt: [32]u8 = undefined,
+    learned: u4 = 0,
     sessions: cache.StringCache(Session),
     table: Table,
 
@@ -163,7 +165,7 @@ pub const Server = struct {
                 &self.rx_msgs,
                 &self.rx_buf,
                 .{},
-                .{ .duration = .{ .raw = .fromSeconds(15), .clock = .real } },
+                .{ .duration = .{ .raw = .fromSeconds(3), .clock = .real } },
             );
             _ = self.io.swapCancelProtection(.blocked);
             for (self.rx_msgs[0..received]) |*msg| {
@@ -381,16 +383,23 @@ pub const Server = struct {
         var fba = std.heap.FixedBufferAllocator.init(&scratch);
         var nodes: Nodes = undefined;
         _ = try rlp.deserialize(Nodes, fba.allocator(), body, &nodes);
+
         for (nodes.records) |rec| {
             var res = enr.decode(rec.value) catch continue;
             if (self.seenBefore(res.record.pubkey)) continue;
 
-            res.record.verify(res.sig_hash) catch continue;
             _ = self.visit(res.record.pubkey);
 
-            self.findNodes(res.record) catch continue;
+            if (res.record.udp != null) {
+                self.learned +%= 1;
+                if (self.learned == 0) {
+                    if (res.record.verify(res.sig_hash)) |_| {
+                        self.findNodes(res.record) catch {};
+                    } else |_| {}
+                }
+            }
+            self.dialer.dial(self.io, res.record);
         }
-
         return null;
     }
 
@@ -412,7 +421,6 @@ pub const Server = struct {
                 std.Io.Clock.now(.real, self.io),
             ),
         }, .{});
-        self.dialer.dial(self.io, handshake.record);
 
         var ad: [512]u8 = undefined;
         @memcpy(ad[0..32], &self.id);
@@ -516,9 +524,10 @@ pub const Server = struct {
         var random_bucket: u8 = undefined;
         std.Io.random(self.io, (&random_bucket)[0..1]);
 
+        var seeds: usize = 0;
         for ([_]struct { start: usize, end: usize }{
-            .{ .start = 0, .end = random_bucket },
             .{ .start = random_bucket, .end = 256 },
+            .{ .start = 0, .end = random_bucket },
         }) |range| {
             for (range.start..range.end) |dist| {
                 const bucket = &self.table.buckets[dist];
@@ -526,8 +535,11 @@ pub const Server = struct {
                 while (current_node) |node| {
                     const next_node = node.next;
                     const entry: *List(Table.Entry).Node = @alignCast(@fieldParentPtr("node", node));
-                    if (!self.visit(entry.elem.record.pubkey))
+                    if (!self.visit(entry.elem.record.pubkey)) {
                         self.findNodes(entry.elem.record) catch {};
+                        seeds += 1;
+                        if (seeds == walk_seeds) return;
+                    }
                     current_node = next_node;
                 }
             }
