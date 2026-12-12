@@ -80,8 +80,9 @@ pub const Server = struct {
     tx_count: usize = 0,
     socket: std.Io.net.Socket,
 
-    record_buf: [300]u8 = undefined,
+    record_buf: [enr.max_record_len]u8 = undefined,
     record_len: usize = 0,
+    record_seq: u64,
     nonce: u96 = 0,
     request_id: u64 = 0,
 
@@ -93,13 +94,22 @@ pub const Server = struct {
 
     dialer: *Dialer,
 
-    pub fn init(allocator: std.mem.Allocator, io: std.Io, identity: Ecdsa.KeyPair, port: u16, bootnodes: []const enr.Record, dialer: *Dialer) !Self {
+    pub fn init(
+        allocator: std.mem.Allocator,
+        io: std.Io,
+        identity: Ecdsa.KeyPair,
+        port: u16,
+        tcp_addr: std.Io.net.IpAddress,
+        bootnodes: []const enr.Record,
+        dialer: *Dialer,
+    ) !Self {
         const self_id = nodeId(identity.public_key.toUncompressedSec1()[1..65].*);
         var s = Server{
             .allocator = allocator,
             .io = io,
             .keypair = identity,
             .id = self_id,
+            .record_seq = @intCast(std.Io.Clock.now(.real, io).toSeconds()),
             .socket = try std.Io.net.IpAddress.bind(&.{
                 .ip4 = std.Io.net.Ip4Address.unspecified(port),
             }, io, .{ .mode = .dgram }),
@@ -110,7 +120,11 @@ pub const Server = struct {
             .dialer = dialer,
         };
         for (s.pending) |*slot| slot.valid = false;
-        s.record_len = (try enr.encode(&s.record_buf, identity.secret_key.toBytes(), 1, null, null, null)).len;
+        const ip: ?[4]u8 = switch (tcp_addr) {
+            .ip4 => |a| if (std.mem.allEqual(u8, &a.bytes, 0)) null else a.bytes,
+            .ip6 => return error.Ip6NotSupported,
+        };
+        s.record_len = (try enr.encode(&s.record_buf, identity.secret_key.toBytes(), s.record_seq, ip, port, tcp_addr.getPort())).len;
         const now = std.Io.Clock.now(.real, io);
         for (bootnodes) |record| {
             if (record.udp != null)
@@ -343,7 +357,7 @@ pub const Server = struct {
 
         return try self.encodePacket(dest_id, .Message, self.nextNonce(), &self.id, Pong{
             .request_id = ping.request_id,
-            .enr_seq = 1,
+            .enr_seq = self.record_seq,
             .ip = ip_buf[0..ip_len],
             .port = port,
         }, write_key);
@@ -442,7 +456,7 @@ pub const Server = struct {
         } else {
             self.queueSend(addr, try self.encodePacket(record.node_id.?, .Message, nonce, &self.id, Ping{
                 .request_id = &self.nextRequestId(),
-                .enr_seq = 1,
+                .enr_seq = self.record_seq,
             }, undefined));
         }
     }

@@ -44,6 +44,7 @@ const params = clap.parseParamsComptime(
     \\-d, --datadir <str>       Data directory (default: datadir).
     \\    --port <u16>          RLPx TCP listening port (default: 30303).
     \\    --discovery-port <u16> discv5 UDP listening port (default: 33034).
+    \\    --external-ip <str>   External IPv4 address to advertise in the node record (default: none).
     \\    --bootnode <str>...   Bootnode ENR, can be repeated. Replaces the network's default bootnodes.
     \\    --http-addr <str>     JSON-RPC HTTP listening address (default: 127.0.0.1).
     \\    --http-port <u16>     JSON-RPC HTTP listening port (default: 8545).
@@ -67,6 +68,7 @@ const Options = struct {
     datadir: []const u8,
     port: u16,
     discovery_port: u16,
+    tcp_addr: std.Io.net.IpAddress,
     http_addr: std.Io.net.IpAddress,
     authrpc_addr: std.Io.net.IpAddress,
     authrpc_jwtsecret: ?[]const u8,
@@ -94,6 +96,7 @@ const Options = struct {
         const authrpc_port = res.args.@"authrpc-port" orelse 8551;
         const metrics_addr = res.args.@"metrics-addr" orelse "127.0.0.1";
         const metrics_port = res.args.@"metrics-port" orelse 6060;
+        const port = res.args.port orelse 30303;
         return .{
             .config = switch (network) {
                 .glamsterdam_devnet8 => config.glamsterdam_devnet8_config,
@@ -108,8 +111,12 @@ const Options = struct {
                 .hoodi => &bootnodes.hoodi,
             },
             .datadir = res.args.datadir orelse "datadir",
-            .port = res.args.port orelse 30303,
+            .port = port,
             .discovery_port = res.args.@"discovery-port" orelse 33034,
+            .tcp_addr = .{ .ip4 = if (res.args.@"external-ip") |ip| std.Io.net.Ip4Address.parse(ip, port) catch |e| {
+                std.log.err("invalid --external-ip {s}: {}", .{ ip, e });
+                std.process.exit(1);
+            } else .unspecified(port) },
             .http_addr = std.Io.net.IpAddress.parse(http_addr, http_port) catch |e| {
                 std.log.err("invalid --http-addr {s}: {}", .{ http_addr, e });
                 std.process.exit(1);
@@ -246,6 +253,7 @@ fn runNode(init: std.process.Init, opts: Options) !void {
         init.io,
         kp,
         opts.discovery_port,
+        opts.tcp_addr,
         try bootnodes.parse(init.arena.allocator(), opts.bootnodes),
         &dialer,
     );
