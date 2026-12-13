@@ -44,7 +44,7 @@ const params = clap.parseParamsComptime(
     \\-d, --datadir <str>       Data directory (default: datadir).
     \\    --port <u16>          RLPx TCP listening port (default: 30303).
     \\    --discovery-port <u16> discv5 UDP listening port (default: 33034).
-    \\    --external-ip <str>   External IPv4 address to advertise in the node record (default: none).
+    \\    --external-ip <str>   External IP address to advertise in the node record (default: none).
     \\    --bootnode <str>...   Bootnode ENR, can be repeated. Replaces the network's default bootnodes.
     \\    --http-addr <str>     JSON-RPC HTTP listening address (default: 127.0.0.1).
     \\    --http-port <u16>     JSON-RPC HTTP listening port (default: 8545).
@@ -113,10 +113,10 @@ const Options = struct {
             .datadir = res.args.datadir orelse "datadir",
             .port = port,
             .discovery_port = res.args.@"discovery-port" orelse 33034,
-            .tcp_addr = .{ .ip4 = if (res.args.@"external-ip") |ip| std.Io.net.Ip4Address.parse(ip, port) catch |e| {
+            .tcp_addr = if (res.args.@"external-ip") |ip| std.Io.net.IpAddress.parse(ip, port) catch |e| {
                 std.log.err("invalid --external-ip {s}: {}", .{ ip, e });
                 std.process.exit(1);
-            } else .unspecified(port) },
+            } else .{ .ip4 = .unspecified(port) },
             .http_addr = std.Io.net.IpAddress.parse(http_addr, http_port) catch |e| {
                 std.log.err("invalid --http-addr {s}: {}", .{ http_addr, e });
                 std.process.exit(1);

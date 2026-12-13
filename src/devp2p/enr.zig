@@ -167,11 +167,12 @@ pub fn encodeText(
     static_key: [32]u8,
     seq: u64,
     ip4: ?[4]u8,
+    ip6: ?[16]u8,
     udp: ?u16,
     tcp: ?u16,
 ) ![]u8 {
     var record_buf: [max_record_len]u8 = undefined;
-    const record = try encode(&record_buf, static_key, seq, ip4, udp, tcp);
+    const record = try encode(&record_buf, static_key, seq, ip4, ip6, udp, tcp);
 
     @memcpy(buf[0..text_prefix.len], text_prefix);
     const body = base64.Encoder.encode(buf[text_prefix.len..], record);
@@ -183,6 +184,7 @@ pub fn encode(
     static_key: [32]u8,
     seq: u64,
     ip4: ?[4]u8,
+    ip6: ?[16]u8,
     udp: ?u16,
     tcp: ?u16,
 ) ![]u8 {
@@ -202,15 +204,27 @@ pub fn encode(
         try elems.append(.{ .value = try rlpItem(alloc, []const u8, "ip") });
         try elems.append(.{ .value = try rlpItem(alloc, [4]u8, ip) });
     }
+    if (ip6) |ip| {
+        try elems.append(.{ .value = try rlpItem(alloc, []const u8, "ip6") });
+        try elems.append(.{ .value = try rlpItem(alloc, [16]u8, ip) });
+    }
     try elems.append(.{ .value = try rlpItem(alloc, []const u8, "secp256k1") });
     try elems.append(.{ .value = try rlpItem(alloc, [33]u8, pubkey) });
     if (tcp) |p| {
         try elems.append(.{ .value = try rlpItem(alloc, []const u8, "tcp") });
         try elems.append(.{ .value = try rlpItem(alloc, u16, p) });
+        if (ip6 != null) {
+            try elems.append(.{ .value = try rlpItem(alloc, []const u8, "tcp6") });
+            try elems.append(.{ .value = try rlpItem(alloc, u16, p) });
+        }
     }
     if (udp) |p| {
         try elems.append(.{ .value = try rlpItem(alloc, []const u8, "udp") });
         try elems.append(.{ .value = try rlpItem(alloc, u16, p) });
+        if (ip6 != null) {
+            try elems.append(.{ .value = try rlpItem(alloc, []const u8, "udp6") });
+            try elems.append(.{ .value = try rlpItem(alloc, u16, p) });
+        }
     }
 
     var content = std.array_list.Managed(u8).init(alloc);
@@ -270,7 +284,7 @@ test "decode text" {
 test "encode text round trip" {
     const static_key = h("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291");
     var buf: [max_text_len]u8 = undefined;
-    const text = try encodeText(&buf, static_key, 1, [4]u8{ 127, 0, 0, 1 }, 30303, 30303);
+    const text = try encodeText(&buf, static_key, 1, [4]u8{ 127, 0, 0, 1 }, null, 30303, 30303);
     try std.testing.expect(std.mem.startsWith(u8, text, text_prefix));
 
     const rec = try decodeText(text);
@@ -281,7 +295,7 @@ test "encode text round trip" {
 test "encode round trip" {
     const static_key = h("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291");
     var buf: [300]u8 = undefined;
-    const enc = try encode(&buf, static_key, 1, [4]u8{ 127, 0, 0, 1 }, 30303, null);
+    const enc = try encode(&buf, static_key, 1, [4]u8{ 127, 0, 0, 1 }, null, 30303, null);
 
     const canonical_content = h("0182696482763482697084" ++
         "7f00000189736563703235366b31a103ca634cae0d49acb401d8a4c6b6fe8c55b70d115bf400769cc1400f3258cd31388375647082765f");

@@ -122,11 +122,19 @@ pub const Server = struct {
             .dialer = dialer,
         };
         for (s.pending) |*slot| slot.valid = false;
-        const ip: ?[4]u8 = switch (tcp_addr) {
-            .ip4 => |a| if (std.mem.allEqual(u8, &a.bytes, 0)) null else a.bytes,
-            .ip6 => return error.Ip6NotSupported,
+        const ip4: ?[4]u8, const ip6: ?[16]u8 = switch (tcp_addr) {
+            .ip4 => |a| .{ if (std.mem.allEqual(u8, &a.bytes, 0)) null else a.bytes, null },
+            .ip6 => |a| .{ null, a.bytes },
         };
-        s.record_len = (try enr.encode(&s.record_buf, identity.secret_key.toBytes(), s.record_seq, ip, port, tcp_addr.getPort())).len;
+        s.record_len = (try enr.encode(
+            &s.record_buf,
+            identity.secret_key.toBytes(),
+            s.record_seq,
+            ip4,
+            ip6,
+            port,
+            tcp_addr.getPort(),
+        )).len;
         const now = std.Io.Clock.now(.real, io);
         for (bootnodes) |record| {
             if (record.udp != null)
