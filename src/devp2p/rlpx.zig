@@ -25,7 +25,6 @@ const max_inflight_writes_per_peer = 24;
 
 const log = std.log.scoped(.rlpx);
 
-
 const DisconnectReason = enum(u8) {
     requested = 0x00,
     tcp_error = 0x01,
@@ -266,6 +265,7 @@ pub const Server = struct {
 
             const wait_start = std.Io.Timestamp.now(self.io, .awake);
             self.metrics.loop_busy_ns.incrBy(@intCast(busy_start.untilNow(self.io, .awake).toNanoseconds()));
+
             _ = self.io.swapCancelProtection(.unblocked);
             self.io.checkCancel() catch break;
             const awaited = self.batch.awaitConcurrent(self.io, .{ .duration = .{
@@ -273,8 +273,10 @@ pub const Server = struct {
                 .raw = .fromMilliseconds(250),
             } });
             _ = self.io.swapCancelProtection(.blocked);
+
             busy_start = std.Io.Timestamp.now(self.io, .awake);
             self.metrics.loop_wait_ns.incrBy(@intCast(wait_start.untilNow(self.io, .awake).toNanoseconds()));
+
             awaited catch |e| switch (e) {
                 std.Io.Cancelable.Canceled => return e,
                 else => continue,
