@@ -191,7 +191,6 @@ pub const Server = struct {
     metrics: Metrics,
 
     pub fn init(allocator: std.mem.Allocator, io: std.Io, identity: Ecdsa.KeyPair, port: u16, proto_handlers: []RegisteredCapability) !Self {
-        const addr: std.Io.net.IpAddress = .{ .ip4 = .unspecified(port) };
         const slots = try allocator.alloc(PeerSlot, max_peers);
         for (slots) |*s| s.* = .{};
         std.mem.sort(RegisteredCapability, proto_handlers, {}, RegisteredCapability.lessThan);
@@ -211,7 +210,7 @@ pub const Server = struct {
             .slots = slots,
             .keypair = identity,
             .secp = try secp256k1.Secp256k1.init(),
-            .tcp_listener = try std.Io.net.IpAddress.listen(&addr, io, .{ .reuse_address = true }),
+            .tcp_listener = try serverListen(io, port),
             .proto_handlers = proto_handlers,
             .hello = .{
                 .version = p2p_version,
@@ -252,6 +251,18 @@ pub const Server = struct {
                 continue;
             };
         }
+    }
+
+    fn serverListen(io: std.Io, port: u16) !std.Io.net.Server {
+        const ip6: std.Io.net.IpAddress = .{ .ip6 = .unspecified(port) };
+        return ip6.listen(io, .{ .reuse_address = true }) catch |e| switch (e) {
+            error.AddressFamilyUnsupported, error.AddressUnavailable => {
+                log.debug("falling back to ipv4, reason: {}", .{e});
+                const ip4: std.Io.net.IpAddress = .{ .ip4 = .unspecified(port) };
+                return ip4.listen(io, .{ .reuse_address = true });
+            },
+            else => return e,
+        };
     }
 
     fn listenPeers(self: *Self) !void {
