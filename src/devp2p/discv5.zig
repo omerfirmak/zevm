@@ -112,9 +112,7 @@ pub const Server = struct {
             .keypair = identity,
             .id = self_id,
             .record_seq = @intCast(std.Io.Clock.now(.real, io).toSeconds()),
-            .socket = try std.Io.net.IpAddress.bind(&.{
-                .ip4 = std.Io.net.Ip4Address.unspecified(port),
-            }, io, .{ .mode = .dgram }),
+            .socket = try bindSocket(io, port),
             .pending = try allocator.alloc(Pending, max_pending),
             .seen = try allocator.alloc(u8, seen_bytes),
             .sessions = try .init(io, allocator, .{ .max_size = max_sessions }),
@@ -137,10 +135,29 @@ pub const Server = struct {
         )).len;
         const now = std.Io.Clock.now(.real, io);
         for (bootnodes) |record| {
-            if (record.udp != null)
+            if (s.udpAddr(record) != null)
                 _ = s.table.addOrUpdate(record, now);
         }
         return s;
+    }
+
+    fn bindSocket(io: std.Io, port: u16) !std.Io.net.Socket {
+        const ip6: std.Io.net.IpAddress = .{ .ip6 = .unspecified(port) };
+        return ip6.bind(io, .{ .mode = .dgram }) catch |e| switch (e) {
+            error.AddressFamilyUnsupported, error.AddressUnavailable => {
+                log.debug("falling back to ipv4, reason: {}", .{e});
+                const ip4: std.Io.net.IpAddress = .{ .ip4 = .unspecified(port) };
+                return ip4.bind(io, .{ .mode = .dgram });
+            },
+            else => return e,
+        };
+    }
+
+    fn udpAddr(self: *const Self, record: enr.Record) ?std.Io.net.IpAddress {
+        if (self.socket.address == .ip6) {
+            if (record.udp6Addr()) |addr| return addr;
+        }
+        return record.udpAddr();
     }
 
     pub fn deinit(self: *Self) void {
@@ -179,11 +196,15 @@ pub const Server = struct {
             for (self.rx_msgs[0..received]) |*msg| {
                 if (msg.flags.trunc or msg.flags.ctrunc or msg.flags.errqueue) continue;
 
-                const res = self.handlePacket(msg.data, msg.from) catch |e| {
-                    log.debug("handlePacket errored with {} for {x} from {}", .{ e, msg.data, msg.from });
+                const from: std.Io.net.IpAddress = switch (msg.from) {
+                    .ip4 => msg.from,
+                    .ip6 => |a| .fromIp6(a),
+                };
+                const res = self.handlePacket(msg.data, from) catch |e| {
+                    log.debug("handlePacket errored with {} for {x} from {}", .{ e, msg.data, from });
                     continue;
                 };
-                if (res) |packet| self.queueSend(msg.from, packet);
+                if (res) |packet| self.queueSend(from, packet);
             }
             self.flushSends();
 
@@ -200,7 +221,10 @@ pub const Server = struct {
 
     fn queueSend(self: *Self, addr: std.Io.net.IpAddress, packet: []const u8) void {
         std.debug.assert(packet.ptr == self.tx_buf);
-        self.tx_addrs[self.tx_count] = addr;
+        self.tx_addrs[self.tx_count] = switch (addr) {
+            .ip4 => |a| if (self.socket.address == .ip6) .{ .ip6 = .fromIp4(a) } else addr,
+            .ip6 => addr,
+        };
         self.tx_msgs[self.tx_count] = .{
             .address = &self.tx_addrs[self.tx_count],
             .data_ptr = packet.ptr,
@@ -398,7 +422,7 @@ pub const Server = struct {
 
             _ = self.visit(res.record.pubkey);
 
-            if (res.record.udp != null) {
+            if (self.udpAddr(res.record) != null) {
                 self.learned +%= 1;
                 if (self.learned == 0) {
                     if (res.record.verify(res.sig_hash)) |_| {
@@ -456,7 +480,7 @@ pub const Server = struct {
     }
 
     fn findNodes(self: *Self, record: enr.Record) !void {
-        const addr = record.udpAddr() orelse return;
+        const addr = self.udpAddr(record) orelse return;
 
         const session_id: SessionId = .{ .node_id = record.node_id.?, .addr = addr };
         const nonce = self.nextNonce();
