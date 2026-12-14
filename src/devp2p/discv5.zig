@@ -21,7 +21,7 @@ const Messages = enum(u8) { Ping = 1, Pong = 2, FindNode = 3, Nodes = 4 };
 // message-data layouts (RLP lists following the 1-byte message type).
 const Ping = struct { request_id: []const u8, enr_seq: u64 };
 const Pong = struct { request_id: []const u8, enr_seq: u64, ip: []const u8, port: u16 };
-const FindNode = struct { request_id: []const u8, distances: []const u16 };
+const FindNode = struct { request_id: []const u8, distances: []u16 };
 const Nodes = struct { request_id: []const u8, total: u64, records: []rlp.RawValue };
 
 const StaticHeader = struct {
@@ -446,11 +446,19 @@ pub const Server = struct {
     }
 
     fn handleFindNode(self: *Self, dest_id: [32]u8, write_key: [16]u8, body: []const u8) !?[]u8 {
-        _ = self;
-        _ = dest_id;
-        _ = write_key;
-        _ = body;
-        return null;
+        var scratch: [1024]u8 = undefined;
+        var fba = std.heap.FixedBufferAllocator.init(&scratch);
+        var find_node: FindNode = undefined;
+        _ = try rlp.deserialize(FindNode, fba.allocator(), body, &find_node);
+
+        // only distance 0 is served, so peers can refresh our record after a seq bump.
+        var own = [_]rlp.RawValue{.{ .value = self.record_buf[0..self.record_len] }};
+        const wants_own = std.mem.indexOfScalar(u16, find_node.distances, 0) != null;
+        return try self.encodePacket(dest_id, .Message, self.nextNonce(), &self.id, Nodes{
+            .request_id = find_node.request_id,
+            .total = 1,
+            .records = if (wants_own) &own else &.{},
+        }, write_key);
     }
 
     fn handleNodes(self: *Self, body: []const u8) !?[]u8 {
@@ -507,9 +515,10 @@ pub const Server = struct {
         @memcpy(ad[131..][0..self.record_len], self.record_buf[0..self.record_len]);
         const authdata = ad[0 .. 131 + self.record_len];
 
+        var distances = [_]u16{ 256, 255, 254, 253 };
         return self.encodePacket(handshake.record.node_id.?, .Handshake, self.nextNonce(), authdata, FindNode{
             .request_id = &self.nextRequestId(),
-            .distances = &.{ 256, 255, 254, 253 },
+            .distances = &distances,
         }, keys.initiator);
     }
 
@@ -605,9 +614,10 @@ pub const Server = struct {
         if (self.sessions.get(&session_id.encode())) |session_entry| {
             defer session_entry.release();
 
+            var distances = [_]u16{ 256, 255, 254, 253 };
             self.queueSend(addr, try self.encodePacket(record.node_id.?, .Message, nonce, &self.id, FindNode{
                 .request_id = &self.nextRequestId(),
-                .distances = &.{ 256, 255, 254, 253 },
+                .distances = &distances,
             }, session_entry.value.write_key));
         } else {
             self.queueSend(addr, try self.encodePacket(record.node_id.?, .Message, nonce, &self.id, Ping{
