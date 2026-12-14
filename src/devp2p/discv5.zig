@@ -36,6 +36,8 @@ const max_packet_size = 1280;
 const batch_size = 8;
 const max_sessions = 8192;
 const max_pending = 8192;
+const max_challenges = 1024;
+const challenge_ttl = 5;
 const seen_bits = 1 << 21;
 const seen_bytes = seen_bits / 8;
 const seen_probes = 8;
@@ -92,6 +94,7 @@ pub const Server = struct {
     seen_salt: [32]u8 = undefined,
     learned: u4 = 0,
     sessions: cache.StringCache(Session),
+    challenges: cache.StringCache([63]u8),
     table: Table,
 
     dialer: *Dialer,
@@ -116,6 +119,7 @@ pub const Server = struct {
             .pending = try allocator.alloc(Pending, max_pending),
             .seen = try allocator.alloc(u8, seen_bytes),
             .sessions = try .init(io, allocator, .{ .max_size = max_sessions }),
+            .challenges = try .init(io, allocator, .{ .max_size = max_challenges }),
             .table = try .init(allocator, self_id),
             .dialer = dialer,
         };
@@ -164,6 +168,7 @@ pub const Server = struct {
         self.allocator.free(self.pending);
         self.allocator.free(self.seen);
         self.sessions.deinit();
+        self.challenges.deinit();
     }
 
     pub fn run(self: *Self) !void {
@@ -315,12 +320,25 @@ pub const Server = struct {
 
         const authdata_size = std.mem.readInt(u16, &header.authdata_size, .big);
         if (buf.len < 39 + authdata_size) return error.BufferTooShort;
-        std.crypto.core.modes.ctr(@TypeOf(enc), enc, buf[16 .. 39 + authdata_size], buf[16 .. 39 + authdata_size], iv.*, .big);
+        std.crypto.core.modes.ctr(
+            @TypeOf(enc),
+            enc,
+            buf[16 .. 39 + authdata_size],
+            buf[16 .. 39 + authdata_size],
+            iv.*,
+            .big,
+        );
         const auth_data = buf[39 .. 39 + authdata_size];
         switch (@as(Flags, @fromBackingInt(@intCast(header.flag)))) {
             .Message => {
                 if (authdata_size != 32) return error.InvalidAuthDataSize;
-                return try self.handleMessage(auth_data[0..32], header.nonce, buf[0 .. 39 + authdata_size], buf[39 + authdata_size ..], from);
+                return try self.handleMessage(
+                    auth_data[0..32].*,
+                    header.nonce,
+                    buf[0 .. 39 + authdata_size],
+                    buf[39 + authdata_size ..],
+                    from,
+                );
             },
             .WhoAreYou => {
                 if (authdata_size != 24) return error.InvalidAuthDataSize;
@@ -328,7 +346,7 @@ pub const Server = struct {
             },
             .Handshake => {
                 if (authdata_size < 34) return error.InvalidAuthDataSize;
-                const src_id = auth_data[0..32];
+                const src_id = auth_data[0..32].*;
                 const sig_size: usize = auth_data[32];
                 const key_size: usize = auth_data[33];
                 if (authdata_size < 34 + sig_size + key_size) return error.InvalidAuthDataSize;
@@ -336,14 +354,24 @@ pub const Server = struct {
                 const eph_pub_key = auth_data[34 + sig_size .. 34 + sig_size + key_size];
                 const record = auth_data[34 + sig_size + key_size ..];
                 const msg = buf[39 + authdata_size ..];
-                return try self.handleHandshake(src_id, id_signature, eph_pub_key, record, msg);
+                return try self.handleHandshake(
+                    src_id,
+                    header.nonce,
+                    buf[0 .. 39 + authdata_size],
+                    id_signature,
+                    eph_pub_key,
+                    record,
+                    msg,
+                    from,
+                );
             },
         }
     }
 
-    fn handleMessage(self: *Self, src_id: *[32]u8, nonce: [12]u8, ad: []const u8, ct: []u8, from: std.Io.net.IpAddress) !?[]u8 {
-        const session_id: SessionId = .{ .node_id = src_id.*, .addr = from };
-        const session_entry = self.sessions.get(&session_id.encode()) orelse return error.NoSession;
+    fn handleMessage(self: *Self, src_id: [32]u8, nonce: [12]u8, ad: []const u8, ct: []u8, from: std.Io.net.IpAddress) !?[]u8 {
+        const session_id: SessionId = .{ .node_id = src_id, .addr = from };
+        const session_entry = self.sessions.get(&session_id.encode()) orelse
+            return try self.sendWhoAreYou(src_id, nonce, from);
         defer session_entry.release();
         const session = session_entry.value;
         if (session.table_entry) |table_entry| {
@@ -353,15 +381,19 @@ pub const Server = struct {
 
         const pt = ct[0 .. ct.len - Aes128Gcm.tag_length];
         const tag = ct[ct.len - Aes128Gcm.tag_length ..][0..Aes128Gcm.tag_length].*;
-        try Aes128Gcm.decrypt(pt, pt, tag, ad, nonce, session.read_key);
+        Aes128Gcm.decrypt(pt, pt, tag, ad, nonce, session.read_key) catch
+            return try self.sendWhoAreYou(src_id, nonce, from);
+        return self.handlePlaintext(src_id, session.write_key, pt, from);
+    }
 
+    fn handlePlaintext(self: *Self, src_id: [32]u8, write_key: [16]u8, pt: []const u8, from: std.Io.net.IpAddress) !?[]u8 {
         const typ = pt[0];
         if (typ == 0 or typ > @backingInt(Messages.Nodes)) return error.UnknownMessage;
         const body = pt[1..];
         return switch (@as(Messages, @fromBackingInt(@intCast(typ)))) {
-            .Ping => self.handlePing(src_id.*, session.write_key, from, body),
+            .Ping => self.handlePing(src_id, write_key, from, body),
             .Pong => handlePong(body),
-            .FindNode => self.handleFindNode(src_id.*, session.write_key, body),
+            .FindNode => self.handleFindNode(src_id, write_key, body),
             .Nodes => self.handleNodes(body),
         };
     }
@@ -469,14 +501,86 @@ pub const Server = struct {
         }, keys.initiator);
     }
 
-    fn handleHandshake(self: *Self, src_id: *[32]u8, id_signature: []u8, eph_pub_key: []u8, record: []u8, msg: []u8) !?[]u8 {
-        _ = self;
-        _ = src_id;
-        _ = id_signature;
-        _ = eph_pub_key;
-        _ = record;
-        _ = msg;
-        return null;
+    fn sendWhoAreYou(self: *Self, dest_id: [32]u8, request_nonce: [12]u8, to: std.Io.net.IpAddress) ![]u8 {
+        var challenge: [63]u8 = undefined; // masking-iv || static-header || authdata, kept unmasked for key derivation
+        self.io.random(challenge[0..16]);
+        const hdr = challenge[16..39];
+        @memcpy(hdr[0..6], "discv5");
+        std.mem.writeInt(u16, hdr[6..8], 0x0001, .big);
+        hdr[8] = @backingInt(Flags.WhoAreYou);
+        @memcpy(hdr[9..21], &request_nonce);
+        std.mem.writeInt(u16, hdr[21..23], 24, .big);
+        self.io.random(challenge[39..55]); // id-nonce
+        std.mem.writeInt(u64, challenge[55..63], 0, .big); // enr-seq 0
+
+        const session_id: SessionId = .{ .node_id = dest_id, .addr = to };
+        try self.challenges.put(&session_id.encode(), challenge, .{ .ttl = challenge_ttl });
+
+        @memcpy(self.tx_buf[0..challenge.len], &challenge);
+        const enc = Aes128.initEnc(dest_id[0..16].*);
+        std.crypto.core.modes.ctr(
+            @TypeOf(enc),
+            enc,
+            self.tx_buf[16..challenge.len],
+            self.tx_buf[16..challenge.len],
+            challenge[0..16].*,
+            .big,
+        );
+        return self.tx_buf[0..challenge.len];
+    }
+
+    fn handleHandshake(
+        self: *Self,
+        src_id: [32]u8,
+        nonce: [12]u8,
+        ad: []const u8,
+        id_signature: []u8,
+        eph_pub_key: []u8,
+        record: []u8,
+        msg: []u8,
+        from: std.Io.net.IpAddress,
+    ) !?[]u8 {
+        if (id_signature.len != 64) return error.InvalidSignatureSize;
+        if (eph_pub_key.len != 33) return error.InvalidPubkeySize;
+
+        const session_id: SessionId = .{ .node_id = src_id, .addr = from };
+        const key = session_id.encode();
+        const entry = self.challenges.get(&key) orelse return error.UnknownChallenge;
+        const challenge = entry.value;
+        entry.release();
+        _ = self.challenges.del(&key);
+
+        var res = try enr.decode(record);
+        try res.record.verify(res.sig_hash);
+        if (!std.mem.eql(u8, &res.record.node_id.?, &src_id)) return error.NodeIdMismatch;
+
+        try idVerify(
+            self.allocator,
+            res.record.pubkey,
+            &challenge,
+            eph_pub_key[0..33].*,
+            self.id,
+            id_signature[0..64].*,
+        );
+        const keys = try deriveKeys(
+            self.keypair.secret_key.toBytes(),
+            eph_pub_key[0..33].*,
+            src_id,
+            self.id,
+            &challenge,
+        );
+
+        if (msg.len <= Aes128Gcm.tag_length) return error.MessageTooShort;
+        const pt = msg[0 .. msg.len - Aes128Gcm.tag_length];
+        const tag = msg[msg.len - Aes128Gcm.tag_length ..][0..Aes128Gcm.tag_length].*;
+        try Aes128Gcm.decrypt(pt, pt, tag, ad, nonce, keys.initiator);
+
+        try self.sessions.put(&key, .{
+            .read_key = keys.initiator,
+            .write_key = keys.recipient,
+            .table_entry = null,
+        }, .{});
+        return self.handlePlaintext(src_id, keys.recipient, pt, from);
     }
 
     fn findNodes(self: *Self, record: enr.Record) !void {
