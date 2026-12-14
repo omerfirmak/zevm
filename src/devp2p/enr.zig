@@ -24,6 +24,9 @@ pub const Record = struct {
     ip4: ?[4]u8 = null,
     udp: ?u16 = null,
     tcp: ?u16 = null,
+    ip6: ?[16]u8 = null,
+    udp6: ?u16 = null,
+    tcp6: ?u16 = null,
     eth: ?ForkId = null,
 
     // calculated and cached
@@ -67,6 +70,24 @@ pub const Record = struct {
         if (self.ip4) |ip| {
             if (self.tcp) |port| {
                 return std.Io.net.IpAddress{ .ip4 = .{ .bytes = ip, .port = port } };
+            }
+        }
+        return null;
+    }
+
+    pub fn udp6Addr(self: *const Record) ?std.Io.net.IpAddress {
+        if (self.ip6) |ip| {
+            if (self.udp6 orelse self.udp) |port| {
+                return std.Io.net.IpAddress{ .ip6 = .{ .bytes = ip, .port = port } };
+            }
+        }
+        return null;
+    }
+
+    pub fn tcp6Addr(self: *const Record) ?std.Io.net.IpAddress {
+        if (self.ip6) |ip| {
+            if (self.tcp6 orelse self.tcp) |port| {
+                return std.Io.net.IpAddress{ .ip6 = .{ .bytes = ip, .port = port } };
             }
         }
         return null;
@@ -143,6 +164,14 @@ pub fn decode(bytes: []const u8) !struct { record: Record, sig_hash: [32]u8 } {
         } else if (std.mem.eql(u8, k, "tcp")) {
             if (v.len > 2) return error.InvalidPort;
             rec.tcp = std.mem.readVarInt(u16, v, .big);
+        } else if (std.mem.eql(u8, k, "ip6")) {
+            if (v.len == 16) rec.ip6 = v[0..16].*;
+        } else if (std.mem.eql(u8, k, "udp6")) {
+            if (v.len > 2) return error.InvalidPort;
+            rec.udp6 = std.mem.readVarInt(u16, v, .big);
+        } else if (std.mem.eql(u8, k, "tcp6")) {
+            if (v.len > 2) return error.InvalidPort;
+            rec.tcp6 = std.mem.readVarInt(u16, v, .big);
         }
     }
     if (!have_pubkey) return error.MissingPubkey;

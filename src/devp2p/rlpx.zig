@@ -347,9 +347,16 @@ pub const Server = struct {
         self.metrics.connections.incr();
     }
 
+    pub fn tcpAddr(self: *const Self, record: enr.Record) ?std.Io.net.IpAddress {
+        if (self.tcp_listener.socket.address == .ip6) {
+            if (record.tcp6Addr()) |addr| return addr;
+        }
+        return record.tcpAddr();
+    }
+
     pub fn dial(self: *Self, record: enr.Record) !void {
-        const remote_addr = record.tcpAddr().?;
-        log.debug("dialing peer {any}", .{record.tcpAddr()});
+        const remote_addr = self.tcpAddr(record).?;
+        log.debug("dialing peer {any}", .{remote_addr});
         _ = self.stats.dials.fetchAdd(1, .monotonic);
         self.metrics.dials.incr();
         errdefer {

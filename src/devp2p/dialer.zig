@@ -28,7 +28,7 @@ pub const Dialer = struct {
     pub fn dial(self: *Dialer, io: std.Io, record: enr.Record) void {
         const head = self.eth_db.headHeader() catch return;
         const remote = record.eth orelse return;
-        if (record.tcpAddr() != null and
+        if (self.server.tcpAddr(record) != null and
             self.filter.check(remote, head.number, head.timestamp) and
             self.server.candidatePeer(record))
         {
