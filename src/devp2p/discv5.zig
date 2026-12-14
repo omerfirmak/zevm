@@ -72,6 +72,7 @@ pub const Server = struct {
     io: std.Io,
 
     keypair: Ecdsa.KeyPair,
+    pubkey: [33]u8,
     id: [32]u8,
 
     rx_buf: [batch_size * max_packet_size]u8 = undefined,
@@ -113,6 +114,7 @@ pub const Server = struct {
             .allocator = allocator,
             .io = io,
             .keypair = identity,
+            .pubkey = identity.public_key.toCompressedSec1(),
             .id = self_id,
             .record_seq = @intCast(std.Io.Clock.now(.real, io).toSeconds()),
             .socket = try bindSocket(io, port),
@@ -332,6 +334,7 @@ pub const Server = struct {
         switch (@as(Flags, @fromBackingInt(@intCast(header.flag)))) {
             .Message => {
                 if (authdata_size != 32) return error.InvalidAuthDataSize;
+                if (std.mem.eql(u8, auth_data[0..32], &self.id)) return error.PacketFromSelf;
                 return try self.handleMessage(
                     auth_data[0..32].*,
                     header.nonce,
@@ -347,6 +350,7 @@ pub const Server = struct {
             .Handshake => {
                 if (authdata_size < 34) return error.InvalidAuthDataSize;
                 const src_id = auth_data[0..32].*;
+                if (std.mem.eql(u8, &src_id, &self.id)) return error.PacketFromSelf;
                 const sig_size: usize = auth_data[32];
                 const key_size: usize = auth_data[33];
                 if (authdata_size < 34 + sig_size + key_size) return error.InvalidAuthDataSize;
@@ -450,6 +454,7 @@ pub const Server = struct {
 
         for (nodes.records) |rec| {
             var res = enr.decode(rec.value) catch continue;
+            if (std.mem.eql(u8, &res.record.pubkey, &self.pubkey)) continue;
             if (self.seenBefore(res.record.pubkey)) continue;
 
             _ = self.visit(res.record.pubkey);
