@@ -84,9 +84,9 @@ pub const Server = struct {
     tx_count: usize = 0,
     socket: std.Io.net.Socket,
 
+    record: enr.Record,
     record_buf: [enr.max_record_len]u8 = undefined,
     record_len: usize = 0,
-    record_seq: u64,
     nonce: u96 = 0,
     request_id: u64 = 0,
 
@@ -116,7 +116,13 @@ pub const Server = struct {
             .keypair = identity,
             .pubkey = identity.public_key.toCompressedSec1(),
             .id = self_id,
-            .record_seq = @intCast(std.Io.Clock.now(.real, io).toSeconds()),
+            .record = .{
+                .seq = @intCast(std.Io.Clock.now(.real, io).toSeconds()),
+                .pubkey = undefined,
+                .sig = undefined,
+                .udp = port,
+                .tcp = tcp_addr.getPort(),
+            },
             .socket = try bindSocket(io, port),
             .pending = try allocator.alloc(Pending, max_pending),
             .seen = try allocator.alloc(u8, seen_bytes),
@@ -126,19 +132,20 @@ pub const Server = struct {
             .dialer = dialer,
         };
         for (s.pending) |*slot| slot.valid = false;
-        const ip4: ?[4]u8, const ip6: ?[16]u8 = switch (tcp_addr) {
-            .ip4 => |a| .{ if (std.mem.allEqual(u8, &a.bytes, 0)) null else a.bytes, null },
-            .ip6 => |a| .{ null, a.bytes },
-        };
-        s.record_len = (try enr.encode(
-            &s.record_buf,
-            identity.secret_key.toBytes(),
-            s.record_seq,
-            ip4,
-            ip6,
-            port,
-            tcp_addr.getPort(),
-        )).len;
+
+        switch (tcp_addr) {
+            .ip4 => |a| if (!std.mem.allEqual(u8, &a.bytes, 0)) {
+                s.record.ip4 = a.bytes;
+            },
+            .ip6 => |a| {
+                s.record.ip6 = a.bytes;
+                s.record.udp6 = port;
+                s.record.tcp6 = a.port;
+            },
+        }
+        s.record.eth = try s.dialer.currentForkId();
+        s.record_len = (try s.record.encode(&s.record_buf, identity.secret_key.toBytes())).len;
+
         const now = std.Io.Clock.now(.real, io);
         for (bootnodes) |record| {
             if (s.udpAddr(record) != null)
@@ -427,7 +434,7 @@ pub const Server = struct {
 
         return try self.encodePacket(dest_id, .Message, self.nextNonce(), &self.id, Pong{
             .request_id = ping.request_id,
-            .enr_seq = self.record_seq,
+            .enr_seq = self.record.seq,
             .ip = ip_buf[0..ip_len],
             .port = port,
         }, write_key);
@@ -605,7 +612,7 @@ pub const Server = struct {
         } else {
             self.queueSend(addr, try self.encodePacket(record.node_id.?, .Message, nonce, &self.id, Ping{
                 .request_id = &self.nextRequestId(),
-                .enr_seq = self.record_seq,
+                .enr_seq = self.record.seq,
             }, undefined));
         }
     }
@@ -657,6 +664,14 @@ pub const Server = struct {
 
     pub fn startWalking(self: *Self) !void {
         log.debug("starting to walk DHT", .{});
+
+        // advertise the new fork id once the head crosses a fork boundary
+        const fork_id = try self.dialer.currentForkId();
+        if (!std.meta.eql(fork_id, self.record.eth.?)) {
+            self.record.eth = fork_id;
+            self.record.seq += 1;
+            self.record_len = (try self.record.encode(&self.record_buf, self.keypair.secret_key.toBytes())).len;
+        }
 
         try self.table.clearStalePeers(std.Io.Clock.now(.real, self.io));
         @memset(self.seen, 0);

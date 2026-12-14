@@ -5,6 +5,7 @@ const std = @import("std");
 const rlpx = @import("rlpx.zig");
 const enr = @import("enr.zig");
 const IdFilter = @import("../forks.zig").IdFilter;
+const ForkId = @import("../forks.zig").Id;
 const EthDb = @import("../db/eth.zig").Eth;
 
 pub const Dialer = struct {
@@ -23,6 +24,11 @@ pub const Dialer = struct {
 
     pub fn deinit(self: *Dialer, io: std.Io) void {
         self.dials.cancel(io);
+    }
+
+    pub fn currentForkId(self: *const Dialer) !ForkId {
+        const head = try self.eth_db.headHeader();
+        return self.filter.currentId(head.number, head.timestamp);
     }
 
     pub fn dial(self: *Dialer, io: std.Io, record: enr.Record) void {

@@ -226,7 +226,7 @@ fn runNode(init: std.process.Init, opts: Options) !void {
             .protocol_version = 71,
             .network_id = opts.config.chain_id,
             .genesis = genesis_hash,
-            .fork_id = id_filter.currentId(genesis_head_header.number, genesis_head_header.timestamp),
+            .fork_id = id_filter.currentId(genesis_head_header.number, genesis_head_header.timestamp), //todo: make dynamic
             .earliest_block = 0,
             .latest_block = (try eth_db.head()).number,
             .latest_block_hash = (try eth_db.head()).hash,

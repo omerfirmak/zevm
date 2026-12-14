@@ -47,6 +47,75 @@ pub const Record = struct {
         return .{ try self.uncompressedPubkey(), addr };
     }
 
+    pub fn encodeText(self: *Record, buf: *[max_text_len]u8, static_key: [32]u8) ![]u8 {
+        var record_buf: [max_record_len]u8 = undefined;
+        const record = try self.encode(&record_buf, static_key);
+
+        @memcpy(buf[0..text_prefix.len], text_prefix);
+        const body = base64.Encoder.encode(buf[text_prefix.len..], record);
+        return buf[0 .. text_prefix.len + body.len];
+    }
+
+    pub fn encode(self: *Record, buf: *[max_record_len]u8, static_key: [32]u8) ![]u8 {
+        var scratch: [4096]u8 = undefined;
+        var fba = std.heap.FixedBufferAllocator.init(&scratch);
+        const alloc = fba.allocator();
+
+        const kp = try Ecdsa.KeyPair.fromSecretKey(try Ecdsa.SecretKey.fromBytes(static_key));
+        self.pubkey = kp.public_key.toCompressedSec1();
+
+        var elems = std.array_list.Managed(rlp.RawValue).init(alloc);
+        try elems.append(.{ .value = try rlpItem(alloc, u64, self.seq) });
+        if (self.eth) |id| {
+            try elems.append(.{ .value = try rlpItem(alloc, []const u8, "eth") });
+            try elems.append(.{ .value = try rlpItem(alloc, []const ForkId, &.{id}) });
+        }
+        try elems.append(.{ .value = try rlpItem(alloc, []const u8, "id") });
+        try elems.append(.{ .value = try rlpItem(alloc, []const u8, "v4") });
+        if (self.ip4) |ip| {
+            try elems.append(.{ .value = try rlpItem(alloc, []const u8, "ip") });
+            try elems.append(.{ .value = try rlpItem(alloc, [4]u8, ip) });
+        }
+        if (self.ip6) |ip| {
+            try elems.append(.{ .value = try rlpItem(alloc, []const u8, "ip6") });
+            try elems.append(.{ .value = try rlpItem(alloc, [16]u8, ip) });
+        }
+        try elems.append(.{ .value = try rlpItem(alloc, []const u8, "secp256k1") });
+        try elems.append(.{ .value = try rlpItem(alloc, [33]u8, self.pubkey) });
+        if (self.tcp) |p| {
+            try elems.append(.{ .value = try rlpItem(alloc, []const u8, "tcp") });
+            try elems.append(.{ .value = try rlpItem(alloc, u16, p) });
+        }
+        if (self.tcp6) |p| {
+            try elems.append(.{ .value = try rlpItem(alloc, []const u8, "tcp6") });
+            try elems.append(.{ .value = try rlpItem(alloc, u16, p) });
+        }
+        if (self.udp) |p| {
+            try elems.append(.{ .value = try rlpItem(alloc, []const u8, "udp") });
+            try elems.append(.{ .value = try rlpItem(alloc, u16, p) });
+        }
+        if (self.udp6) |p| {
+            try elems.append(.{ .value = try rlpItem(alloc, []const u8, "udp6") });
+            try elems.append(.{ .value = try rlpItem(alloc, u16, p) });
+        }
+
+        var content = std.array_list.Managed(u8).init(alloc);
+        try rlp.serialize(rlp.RawValue, alloc, .{ .list = elems.items }, &content);
+        var hash: [32]u8 = undefined;
+        Keccak256.hash(content.items, &hash, .{});
+
+        self.sig = (try kp.signPrehashed(hash, null)).toBytes();
+        const s = std.mem.readInt(u256, self.sig[32..64], .big);
+        if (s > secp256k1_order / 2) std.mem.writeInt(u256, self.sig[32..64], secp256k1_order - s, .big);
+        try elems.insert(0, .{ .value = try rlpItem(alloc, []const u8, &self.sig) });
+
+        var out = std.array_list.Managed(u8).init(alloc);
+        try rlp.serialize(rlp.RawValue, alloc, .{ .list = elems.items }, &out);
+        if (out.items.len > buf.len) return error.RecordTooLarge;
+        @memcpy(buf[0..out.items.len], out.items);
+        return buf[0..out.items.len];
+    }
+
     pub fn verify(self: *Record, sig_hash: [32]u8) !void {
         const pk = try Ecdsa.PublicKey.fromSec1(&self.pubkey);
         try Ecdsa.Signature.fromBytes(self.sig).verifyPrehashed(sig_hash, pk);
@@ -191,88 +260,6 @@ fn rlpItem(alloc: std.mem.Allocator, comptime T: type, val: T) ![]const u8 {
     return l.items;
 }
 
-pub fn encodeText(
-    buf: *[max_text_len]u8,
-    static_key: [32]u8,
-    seq: u64,
-    ip4: ?[4]u8,
-    ip6: ?[16]u8,
-    udp: ?u16,
-    tcp: ?u16,
-) ![]u8 {
-    var record_buf: [max_record_len]u8 = undefined;
-    const record = try encode(&record_buf, static_key, seq, ip4, ip6, udp, tcp);
-
-    @memcpy(buf[0..text_prefix.len], text_prefix);
-    const body = base64.Encoder.encode(buf[text_prefix.len..], record);
-    return buf[0 .. text_prefix.len + body.len];
-}
-
-pub fn encode(
-    buf: *[max_record_len]u8,
-    static_key: [32]u8,
-    seq: u64,
-    ip4: ?[4]u8,
-    ip6: ?[16]u8,
-    udp: ?u16,
-    tcp: ?u16,
-) ![]u8 {
-    var scratch: [4096]u8 = undefined;
-    var fba = std.heap.FixedBufferAllocator.init(&scratch);
-    const alloc = fba.allocator();
-
-    const kp = try Ecdsa.KeyPair.fromSecretKey(try Ecdsa.SecretKey.fromBytes(static_key));
-    const pubkey = kp.public_key.toCompressedSec1();
-    var sig: [64]u8 = undefined;
-
-    var elems = std.array_list.Managed(rlp.RawValue).init(alloc);
-    try elems.append(.{ .value = try rlpItem(alloc, u64, seq) });
-    try elems.append(.{ .value = try rlpItem(alloc, []const u8, "id") });
-    try elems.append(.{ .value = try rlpItem(alloc, []const u8, "v4") });
-    if (ip4) |ip| {
-        try elems.append(.{ .value = try rlpItem(alloc, []const u8, "ip") });
-        try elems.append(.{ .value = try rlpItem(alloc, [4]u8, ip) });
-    }
-    if (ip6) |ip| {
-        try elems.append(.{ .value = try rlpItem(alloc, []const u8, "ip6") });
-        try elems.append(.{ .value = try rlpItem(alloc, [16]u8, ip) });
-    }
-    try elems.append(.{ .value = try rlpItem(alloc, []const u8, "secp256k1") });
-    try elems.append(.{ .value = try rlpItem(alloc, [33]u8, pubkey) });
-    if (tcp) |p| {
-        try elems.append(.{ .value = try rlpItem(alloc, []const u8, "tcp") });
-        try elems.append(.{ .value = try rlpItem(alloc, u16, p) });
-        if (ip6 != null) {
-            try elems.append(.{ .value = try rlpItem(alloc, []const u8, "tcp6") });
-            try elems.append(.{ .value = try rlpItem(alloc, u16, p) });
-        }
-    }
-    if (udp) |p| {
-        try elems.append(.{ .value = try rlpItem(alloc, []const u8, "udp") });
-        try elems.append(.{ .value = try rlpItem(alloc, u16, p) });
-        if (ip6 != null) {
-            try elems.append(.{ .value = try rlpItem(alloc, []const u8, "udp6") });
-            try elems.append(.{ .value = try rlpItem(alloc, u16, p) });
-        }
-    }
-
-    var content = std.array_list.Managed(u8).init(alloc);
-    try rlp.serialize(rlp.RawValue, alloc, .{ .list = elems.items }, &content);
-    var hash: [32]u8 = undefined;
-    Keccak256.hash(content.items, &hash, .{});
-
-    sig = (try kp.signPrehashed(hash, null)).toBytes();
-    const s = std.mem.readInt(u256, sig[32..64], .big);
-    if (s > secp256k1_order / 2) std.mem.writeInt(u256, sig[32..64], secp256k1_order - s, .big);
-    try elems.insert(0, .{ .value = try rlpItem(alloc, []const u8, &sig) });
-
-    var out = std.array_list.Managed(u8).init(alloc);
-    try rlp.serialize(rlp.RawValue, alloc, .{ .list = elems.items }, &out);
-    if (out.items.len > buf.len) return error.RecordTooLarge;
-    @memcpy(buf[0..out.items.len], out.items);
-    return buf[0..out.items.len];
-}
-
 fn h(comptime s: []const u8) [s.len / 2]u8 {
     var out: [s.len / 2]u8 = undefined;
     _ = std.fmt.hexToBytes(&out, s) catch unreachable;
@@ -313,7 +300,8 @@ test "decode text" {
 test "encode text round trip" {
     const static_key = h("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291");
     var buf: [max_text_len]u8 = undefined;
-    const text = try encodeText(&buf, static_key, 1, [4]u8{ 127, 0, 0, 1 }, null, 30303, 30303);
+    var record: Record = .{ .seq = 1, .pubkey = undefined, .sig = undefined, .ip4 = .{ 127, 0, 0, 1 }, .udp = 30303, .tcp = 30303 };
+    const text = try record.encodeText(&buf, static_key);
     try std.testing.expect(std.mem.startsWith(u8, text, text_prefix));
 
     const rec = try decodeText(text);
@@ -324,7 +312,8 @@ test "encode text round trip" {
 test "encode round trip" {
     const static_key = h("b71c71a67e1177ad4e901695e1b4b9ee17ae16c6668d313eac2f96dbcda3f291");
     var buf: [300]u8 = undefined;
-    const enc = try encode(&buf, static_key, 1, [4]u8{ 127, 0, 0, 1 }, null, 30303, null);
+    var record: Record = .{ .seq = 1, .pubkey = undefined, .sig = undefined, .ip4 = .{ 127, 0, 0, 1 }, .udp = 30303 };
+    const enc = try record.encode(&buf, static_key);
 
     const canonical_content = h("0182696482763482697084" ++
         "7f00000189736563703235366b31a103ca634cae0d49acb401d8a4c6b6fe8c55b70d115bf400769cc1400f3258cd31388375647082765f");
