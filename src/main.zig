@@ -242,9 +242,6 @@ fn runNode(init: std.process.Init, opts: Options) !void {
     ethproto.server = &rlpx_server;
     snapproto.server = &rlpx_server;
 
-    var rlpx_thread = try init.io.concurrent(rlpx.Server.run, .{&rlpx_server});
-    defer rlpx_thread.cancel(init.io) catch {};
-
     var dialer = Dialer.init(&rlpx_server, &id_filter, &eth_db);
     defer dialer.deinit(init.io);
 
@@ -257,8 +254,6 @@ fn runNode(init: std.process.Init, opts: Options) !void {
         try bootnodes.parse(init.arena.allocator(), opts.bootnodes),
         &dialer,
     );
-    var discv_thread = try init.io.concurrent(discv5.Server.run, .{&server});
-    defer discv_thread.cancel(init.io) catch {};
 
     var downloader = try Downloader.init(
         init.io,
@@ -277,25 +272,28 @@ fn runNode(init: std.process.Init, opts: Options) !void {
         .from(Engine, &engine),
     };
     var metrics_http: metrics.HttpServer = try .init(init.io, slabs.allocator(), &metrics_sources, opts.metrics_addr);
-    var metrics_thread = try init.io.concurrent(metrics.HttpServer.run, .{&metrics_http});
-    defer metrics_thread.cancel(init.io) catch {};
 
     var eth_api: EthApi = .init(&opts.config, &eth_db, &downloader);
     var jsonrpc_server: RpcServer = .{};
     try eth_api.register(init.arena.allocator(), &jsonrpc_server);
-
     var jsonrpc_http: RpcHttpServer = try .init(init.io, slabs.allocator(), &jsonrpc_server, opts.http_addr);
-    var rpc_thread = try init.io.concurrent(RpcHttpServer.run, .{&jsonrpc_http});
-    defer rpc_thread.cancel(init.io) catch {};
 
     const jwt_secret = try jwt.loadOrCreateSecret(init.io, datadir, opts.authrpc_jwtsecret);
     var authrpc_server: RpcServer = .{};
     try eth_api.register(init.arena.allocator(), &authrpc_server);
     var engine_api: EngineApi = .init(&engine);
     try engine_api.register(init.arena.allocator(), &authrpc_server);
-
     var authrpc_http = (try RpcHttpServer.init(init.io, slabs.allocator(), &authrpc_server, opts.authrpc_addr))
         .with_auth(jwt_secret);
+
+    var rlpx_thread = try init.io.concurrent(rlpx.Server.run, .{&rlpx_server});
+    defer rlpx_thread.cancel(init.io) catch {};
+    var discv_thread = try init.io.concurrent(discv5.Server.run, .{&server});
+    defer discv_thread.cancel(init.io) catch {};
+    var metrics_thread = try init.io.concurrent(metrics.HttpServer.run, .{&metrics_http});
+    defer metrics_thread.cancel(init.io) catch {};
+    var rpc_thread = try init.io.concurrent(RpcHttpServer.run, .{&jsonrpc_http});
+    defer rpc_thread.cancel(init.io) catch {};
     var authrpc_thread = try init.io.concurrent(RpcHttpServer.run, .{&authrpc_http});
     defer authrpc_thread.cancel(init.io) catch {};
 
