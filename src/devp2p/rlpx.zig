@@ -356,6 +356,9 @@ pub const Server = struct {
 
     pub fn dial(self: *Self, record: enr.Record) !void {
         const remote_addr = self.tcpAddr(record).?;
+        const slot = try self.allocateSlot();
+        errdefer slot.status.store(.Empty, .release);
+
         log.debug("dialing peer {any}", .{remote_addr});
         _ = self.stats.dials.fetchAdd(1, .monotonic);
         self.metrics.dials.incr();
@@ -363,9 +366,6 @@ pub const Server = struct {
             _ = self.stats.failed_dials.fetchAdd(1, .monotonic);
             self.metrics.failed_dials.incr();
         }
-
-        const slot = try self.allocateSlot();
-        errdefer slot.status.store(.Empty, .release);
 
         const stream = try remote_addr.connect(self.io, .{
             .mode = .stream,
