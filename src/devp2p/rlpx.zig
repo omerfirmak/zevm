@@ -379,6 +379,17 @@ pub const Server = struct {
         self.metrics.connections.incr();
     }
 
+    // Records of active peers, not safe to run concurrently with the run and dialer
+    pub fn peerRecords(self: *Self, out: *[max_peers]enr.Record) []enr.Record {
+        var count: usize = 0;
+        for (self.slots) |*slot| {
+            if (slot.status.load(.acquire) != .Active or slot.peer.status != .active) continue;
+            out[count] = slot.peer.record orelse continue;
+            count += 1;
+        }
+        return out[0..count];
+    }
+
     pub fn candidatePeer(self: *Self, record: enr.Record) bool {
         const new_pk = record.uncompressedPubkey() catch return false;
         for (self.slots) |*slot| {

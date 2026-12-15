@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const clap = @import("clap");
+const rlp = @import("rlp");
 const discv5 = @import("devp2p/discv5.zig");
 const rlpx = @import("devp2p/rlpx.zig");
 const proto = @import("devp2p/proto.zig");
@@ -197,6 +198,31 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
+const peers_file = "peers";
+const peers_file_max_len = rlpx.Server.max_peers * 256;
+
+fn savePeers(io: std.Io, datadir: std.Io.Dir, server: *rlpx.Server) !void {
+    var records_buf: [rlpx.Server.max_peers]enr.Record = undefined;
+    const records = server.peerRecords(&records_buf);
+    var buf: [peers_file_max_len]u8 = undefined;
+    const data = try rlp.serializeToSlice([]const enr.Record, records, &buf);
+    try datadir.writeFile(io, .{ .sub_path = peers_file, .data = data });
+}
+
+fn dialSavedPeers(io: std.Io, datadir: std.Io.Dir, dialer: *Dialer) !void {
+    var buf: [peers_file_max_len]u8 = undefined;
+    const contents = datadir.readFile(io, peers_file, &buf) catch |e| switch (e) {
+        error.FileNotFound => return,
+        else => return e,
+    };
+    var records_buf: [rlpx.Server.max_peers * @sizeOf(enr.Record)]u8 = undefined;
+    var fba = std.heap.FixedBufferAllocator.init(&records_buf);
+    var records: []enr.Record = undefined;
+    _ = try rlp.deserialize([]enr.Record, fba.allocator(), contents, &records);
+    for (records) |record| dialer.dial(io, record);
+    std.log.info("dialing {} saved peers", .{records.len});
+}
+
 fn runNode(init: std.process.Init, opts: Options) !void {
     var slabs = SlabAllocator.init(init.arena.allocator());
 
@@ -239,6 +265,7 @@ fn runNode(init: std.process.Init, opts: Options) !void {
     };
     var rlpx_server = try rlpx.Server.init(slabs.allocator(), init.io, kp, opts.port, &caps);
     defer rlpx_server.deinit();
+    defer savePeers(init.io, datadir, &rlpx_server) catch {};
     ethproto.server = &rlpx_server;
     snapproto.server = &rlpx_server;
 
@@ -296,6 +323,8 @@ fn runNode(init: std.process.Init, opts: Options) !void {
     defer rpc_thread.cancel(init.io) catch {};
     var authrpc_thread = try init.io.concurrent(RpcHttpServer.run, .{&authrpc_http});
     defer authrpc_thread.cancel(init.io) catch {};
+
+    dialSavedPeers(init.io, datadir, &dialer) catch {};
 
     try downloader.run();
 }
