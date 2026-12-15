@@ -6,6 +6,9 @@ const std = @import("std");
 const json_parse_err =
     \\{"jsonrpc":"2.0","error":{"code":-32600}}
 ;
+const method_not_found_err =
+    \\{"jsonrpc":"2.0","error":{"code":-32601}}
+;
 
 pub const Server = struct {
     const Self = @This();
@@ -40,130 +43,156 @@ pub const Server = struct {
         try self.methods.put(allocator, method, Handler.init(ctx, handler_fn));
     }
 
-    pub fn handle(self: *const Self, io: std.Io, allocator: std.mem.Allocator, json: []const u8) !RawJson {
-        const parsed = std.json.parseFromSlice(Request, allocator, json, .{}) catch {
-            return .{ .raw = try allocator.dupe(u8, json_parse_err) };
-        };
-        defer parsed.deinit();
-
-        var resp: Response = .{ .id = parsed.value.id };
-
-        const result = result: {
-            const method = self.methods.get(parsed.value.method) orelse break :result Errors.MethodNotFound;
-            break :result method.call(io, allocator, parsed.value.params);
+    pub fn handle(self: *const Self, io: std.Io, arena: std.mem.Allocator, json: []const u8) !RawJson {
+        const method_name = findStringWithKey(arena, json, "method") catch {
+            return .{ .raw = json_parse_err };
         };
 
-        defer resp.deinit(allocator);
+        return if (self.methods.get(method_name)) |method|
+            method.call(io, arena, json)
+        else
+            .{ .raw = method_not_found_err }; // todo: add id
+    }
 
-        if (result) |result_json| {
-            resp.result = result_json;
-        } else |e| {
-            resp.err = .{
-                .code = @intFromEnum(switch (e) {
-                    Errors.InvalidJSON => ErrorCodes.InvalidJSON,
-                    Errors.InvalidRequest => ErrorCodes.InvalidRequest,
-                    Errors.MethodNotFound => ErrorCodes.MethodNotFound,
-                    Errors.InvalidParams => ErrorCodes.InvalidParams,
-                    else => ErrorCodes.InternalError,
-                }),
-                .message = @errorName(e),
-            };
-        }
-
-        return .{ .raw = try std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(resp, .{})}) };
+    pub fn errorCode(e: anyerror) i32 {
+        return @backingInt(switch (e) {
+            Errors.InvalidJSON => ErrorCodes.InvalidJSON,
+            Errors.InvalidRequest => ErrorCodes.InvalidRequest,
+            Errors.MethodNotFound => ErrorCodes.MethodNotFound,
+            Errors.InvalidParams => ErrorCodes.InvalidParams,
+            else => ErrorCodes.InternalError,
+        });
     }
 };
 
 const Handler = struct {
     const Self = @This();
-    const CallFn = *const fn (std.Io, std.mem.Allocator, *anyopaque, RawJson) anyerror!RawJson;
+    const CallFn = *const fn (
+        std.Io,
+        std.mem.Allocator,
+        *anyopaque,
+        []const u8,
+    ) anyerror!RawJson;
 
     ctx: *anyopaque,
     call_fn: CallFn,
 
-    fn init(ctx: *anyopaque, comptime impl: anytype) Self {
+    fn init(ctx: *anyopaque, comptime handler_fn: anytype) Self {
         return .{
             .ctx = ctx,
-            .call_fn = wrap(impl),
+            .call_fn = makeCallFn(handler_fn),
         };
     }
 
-    fn call(self: *const Self, io: std.Io, allocator: std.mem.Allocator, args_json: RawJson) !RawJson {
-        return self.call_fn(io, allocator, self.ctx, args_json);
+    fn call(self: *const Self, io: std.Io, allocator: std.mem.Allocator, json: []const u8) !RawJson {
+        return self.call_fn(io, allocator, self.ctx, json);
     }
+};
 
-    fn wrap(comptime impl: anytype) CallFn {
-        return struct {
-            fn handler(io: std.Io, allocator: std.mem.Allocator, ctx: *anyopaque, args_json: RawJson) !RawJson {
-                const FullArgs = std.meta.ArgsTuple(@TypeOf(impl));
-                var args: FullArgs = undefined;
+fn makeCallFn(comptime handler_fn: anytype) Handler.CallFn {
+    const HandlerParams = std.meta.ArgsTuple(@TypeOf(handler_fn));
+    const ReturnType = @typeInfo(@typeInfo(@TypeOf(handler_fn)).@"fn".return_type.?).error_union.payload;
+    const MethodArgsParser = struct {
+        value: HandlerParams,
 
-                args[0] = @ptrCast(@alignCast(ctx));
-                args[1] = io;
-                args[2] = allocator;
+        pub fn jsonParse(
+            allocator: std.mem.Allocator,
+            source: anytype,
+            options: std.json.ParseOptions,
+        ) !@This() {
+            var params: HandlerParams = undefined;
 
-                // Handlers and their results may borrow parsed argument slices.
-                // Keep them alive until the result has been serialized too.
-                var args_arena = std.heap.ArenaAllocator.init(allocator);
-                defer args_arena.deinit();
-                if (args.len > 3) parseParams(FullArgs, &args, args_arena.allocator(), args_json.raw) catch |err|
-                    return if (err == error.OutOfMemory) err else Server.Errors.InvalidParams;
-
-                const result = try @call(.auto, impl, args);
-                const Result = @TypeOf(result);
-                const actual = if (Result != void)
-                    try std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(result, .{})})
-                else
-                    &[_]u8{};
-                return .{ .raw = actual };
+            if (try source.next() != .array_begin) return error.UnexpectedToken;
+            if (params.len > 3) {
+                inline for (3..params.len) |index| {
+                    const T = @TypeOf(params[index]);
+                    if (try source.peekNextTokenType() == .array_end) {
+                        if (comptime @typeInfo(T) == .optional) params[index] = null else return error.MissingField;
+                    } else params[index] = try std.json.innerParse(T, allocator, source, options);
+                }
             }
-        }.handler;
-    }
-};
+            if (try source.next() != .array_end) return error.UnexpectedToken;
 
-pub const Request = struct {
-    jsonrpc: []const u8,
-    method: []const u8,
-    params: RawJson,
-    id: RawJson,
-};
-
-pub const Response = struct {
-    const Self = @This();
-
-    jsonrpc: []const u8 = "2.0",
-    result: ?RawJson = null,
-    err: ?struct {
-        code: i32,
-        message: []const u8,
-    } = null,
-    id: RawJson,
-
-    pub fn deinit(self: *Self, allocator: std.mem.Allocator) void {
-        if (self.result) |raw_json| {
-            allocator.free(raw_json.raw);
+            return .{ .value = params };
         }
-    }
+    };
+    const Request = struct {
+        jsonrpc: []const u8,
+        method: []const u8,
+        params: MethodArgsParser,
+        id: ?RawJson,
+    };
+    const Response = struct {
+        const Self = @This();
 
-    pub fn jsonStringify(self: *const Self, jws: anytype) !void {
-        try jws.beginObject();
-        try jws.objectField("jsonrpc");
-        try jws.write(self.jsonrpc);
-        if (self.result) |result| {
-            try jws.objectField("result");
-            try jws.write(result);
+        jsonrpc: []const u8 = "2.0",
+        result: ?ReturnType = null,
+        err: ?struct {
+            code: i32,
+            message: []const u8,
+        } = null,
+        id: ?RawJson = null,
+
+        pub fn jsonStringify(self: *const Self, jws: anytype) !void {
+            try jws.beginObject();
+            try jws.objectField("jsonrpc");
+            try jws.write(self.jsonrpc);
+            if (self.result) |result| {
+                try jws.objectField("result");
+                try jws.write(result);
+            }
+            if (self.err) |err| {
+                try jws.objectField("error");
+                try jws.write(err);
+            }
+            if (self.id) |id| {
+                try jws.objectField("id");
+                try jws.write(id);
+            }
+            try jws.endObject();
         }
-        if (self.err) |err| {
-            try jws.objectField("error");
-            try jws.write(err);
+    };
+
+    return struct {
+        fn handler(io: std.Io, arena: std.mem.Allocator, ctx: *anyopaque, json: []const u8) !RawJson {
+            var resp: Response = .{};
+            var err: ?anyerror = null;
+
+            if (std.json.parseFromSliceLeaky(Request, arena, json, .{})) |r| {
+                var req = r;
+                req.params.value[0] = @ptrCast(@alignCast(ctx));
+                req.params.value[1] = io;
+                req.params.value[2] = arena;
+
+                resp.id = req.id;
+                if (@call(.auto, handler_fn, req.params.value)) |result| {
+                    resp.result = result;
+                } else |e| {
+                    err = e;
+                }
+            } else |_| {
+                if (std.json.parseFromSliceLeaky(struct {
+                    jsonrpc: []const u8,
+                    method: []const u8,
+                    params: RawJson,
+                    id: RawJson,
+                }, arena, json, .{})) |header| {
+                    resp.id = header.id;
+                    err = Server.Errors.InvalidParams;
+                } else |_| err = Server.Errors.InvalidJSON;
+            }
+
+            if (err) |e| {
+                resp.err = .{
+                    .code = Server.errorCode(e),
+                    .message = @errorName(e),
+                };
+            }
+
+            return .{ .raw = try std.fmt.allocPrint(arena, "{f}", .{std.json.fmt(resp, .{})}) };
         }
-        if (self.id.raw.len > 0) {
-            try jws.objectField("id");
-            try jws.write(self.id);
-        }
-        try jws.endObject();
-    }
-};
+    }.handler;
+}
 
 pub const RawJson = struct {
     const Self = @This();
@@ -197,21 +226,23 @@ pub const RawJson = struct {
     }
 };
 
-// Parses the params array into args[3..], omitted trailing params are null if optional.
-fn parseParams(comptime Args: type, args: *Args, allocator: std.mem.Allocator, json: []const u8) !void {
+fn findStringWithKey(allocator: std.mem.Allocator, json: []const u8, key: []const u8) ![]const u8 {
     var scanner = std.json.Scanner.initCompleteInput(allocator, json);
-    const options: std.json.ParseOptions = .{ .max_value_len = json.len, .allocate = .alloc_if_needed };
-    if (try scanner.next() != .array_begin) return error.UnexpectedToken;
-    inline for (3..args.len) |index| {
-        const T = @TypeOf(args[index]);
-        if (try scanner.peekNextTokenType() == .array_end) {
-            if (comptime @typeInfo(T) == .optional) args[index] = null else return error.MissingField;
-        } else args[index] = try std.json.innerParse(T, allocator, &scanner, options);
-    }
-    if (try scanner.next() != .array_end) return error.UnexpectedToken;
+    defer scanner.deinit();
+    if (try scanner.next() != .object_begin) return error.UnexpectedToken;
+    while (true) switch (try scanner.next()) {
+        .string => |cur| if (std.mem.eql(u8, cur, key)) return switch (try scanner.next()) {
+            .string => |value| value,
+            else => error.UnexpectedToken,
+        } else try scanner.skipValue(),
+        else => return error.MissingField,
+    };
 }
 
 test "server" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+
     const API = struct {
         const Self = @This();
         a: u32 = 3,
@@ -254,9 +285,7 @@ test "server" {
             .input =
             \\{"jsonrpc" : "2.0", "method" : "notfound", "params" : [1,1], "id" : 1}
             ,
-            .expected =
-            \\{"jsonrpc":"2.0","error":{"code":-32601,"message":"MethodNotFound"},"id":1}
-            ,
+            .expected = method_not_found_err,
         },
         .{
             .input =
@@ -276,6 +305,36 @@ test "server" {
         },
         .{
             .input =
+            \\{"jsonrpc":"2.0","id":7,"method":"sum","params":[1,2]}
+            ,
+            .expected =
+            \\{"jsonrpc":"2.0","result":6,"id":7}
+            ,
+        },
+        .{
+            .input =
+            \\{"params":[1,2],"id":7,"jsonrpc":"2.0","method":"sum"}
+            ,
+            .expected =
+            \\{"jsonrpc":"2.0","result":6,"id":7}
+            ,
+        },
+        .{
+            .input =
+            \\{"jsonrpc":"2.0","id":7,"method":"echo","params":[[1,2,true]]}
+            ,
+            .expected =
+            \\{"jsonrpc":"2.0","error":{"code":-32602,"message":"InvalidParams"},"id":7}
+            ,
+        },
+        .{
+            .input =
+            \\{}}
+            ,
+            .expected = json_parse_err,
+        },
+        .{
+            .input =
             \\{]
             ,
             .expected =
@@ -283,8 +342,10 @@ test "server" {
             ,
         },
     }) |test_case| {
-        const res = try server.handle(std.testing.io, std.testing.allocator, test_case.input);
-        defer std.testing.allocator.free(res.raw);
-        try std.testing.expectEqualStrings(test_case.expected, res.raw);
+        const res = try server.handle(std.testing.io, arena.allocator(), test_case.input);
+        std.testing.expectEqualStrings(test_case.expected, res.raw) catch |e| {
+            std.debug.print("failed test case \"{s}\"\n", .{test_case.input});
+            return e;
+        };
     }
 }
